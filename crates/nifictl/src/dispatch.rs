@@ -39,7 +39,10 @@ impl<'a> Session<'a> {
         let config = load_config(globals)?;
         let context_name = resolve_context_name(config.as_ref(), globals.context.as_deref())?;
         let context = resolve_context(config, globals)?;
-        let target = Target::resolve(globals.url.clone(), globals.insecure, context.as_ref())?;
+        // A context named on the command line beats NIFI_URL.
+        let env_url = || env_var("NIFI_URL").filter(|_| globals.context.is_none());
+        let url = globals.url.clone().or_else(env_url);
+        let target = Target::resolve(url, globals.insecure, context.as_ref())?;
         Ok(Self {
             globals,
             context_name,
@@ -66,14 +69,16 @@ impl<'a> Session<'a> {
             password: self.globals.password.clone(),
             token: self.globals.token.clone(),
         };
-        // An empty variable counts as unset, so that `NIFI_TOKEN= nifictl`
-        // works.
-        let var = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
-        let env = Credentials {
-            username: var("NIFI_USERNAME"),
-            password: var("NIFI_PASSWORD"),
-            token: var("NIFI_TOKEN"),
+        let mut env = Credentials {
+            username: env_var("NIFI_USERNAME"),
+            password: env_var("NIFI_PASSWORD"),
+            token: env_var("NIFI_TOKEN"),
         };
+        if self.globals.context.is_some()
+            && let Some(context) = &self.context
+        {
+            env = env.yield_to(context);
+        }
         ResolvedParams::resolve(self.target.clone(), flags, env, self.context.as_ref())
     }
 
@@ -96,6 +101,12 @@ impl<'a> Session<'a> {
             self.connect().await
         }
     }
+}
+
+/// Read an environment variable. An empty one counts as unset, so that
+/// `NIFI_TOKEN= nifictl` works.
+fn env_var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
 fn warn_about_visible_secrets(globals: &GlobalArgs) {

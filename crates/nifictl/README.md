@@ -115,6 +115,10 @@ Flags win over environment variables, which win over the active context, which w
 The environment variables are `NIFI_URL`, `NIFI_USERNAME`, `NIFI_PASSWORD` and `NIFI_TOKEN`.
 A password you supply with `--password` or `NIFI_PASSWORD` replaces the one from the context.
 
+A context that you name with `--context` beats the environment variables. Variables that you set for
+one server are therefore never sent to another. Only if the context has no password of its own is
+`NIFI_PASSWORD` used. Flags still win.
+
 > **Note:** `--password` works but is hidden from `--help`, because other local users can read
 > command-line flags. Prefer `NIFI_PASSWORD`, the context's `password_env` or the prompt.
 

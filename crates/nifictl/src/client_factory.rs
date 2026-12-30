@@ -39,6 +39,28 @@ pub enum PasswordSource {
     Prompt,
 }
 
+impl Credentials {
+    /// Drop the environment credentials that `context` makes unnecessary.
+    ///
+    /// For a context named with `--context`. The variables may belong to another
+    /// server, so they only fill in a password that the context does not have.
+    pub fn yield_to(self, context: &Context) -> Self {
+        let needs_password = matches!(
+            context.auth,
+            AuthConfig::Password {
+                password: None,
+                password_env: None,
+                ..
+            }
+        );
+        Self {
+            username: None,
+            password: self.password.filter(|_| needs_password),
+            token: None,
+        }
+    }
+}
+
 impl PasswordSource {
     fn obtain(&self, username: &str, url: &str) -> Result<String, CliError> {
         match self {
@@ -506,6 +528,31 @@ mod tests {
                 "case {i}"
             );
         }
+    }
+
+    #[test]
+    fn a_named_context_beats_the_environment() {
+        let auth = |flags, ctx: &Context| {
+            let env = creds("e", "ep", "env").yield_to(ctx);
+            resolve_auth(flags, env, Some(ctx)).unwrap()
+        };
+        let none = || creds("", "", "");
+        let ctx = password_context();
+        assert_eq!(auth(none(), &ctx), resolve_auth_from_context(&ctx).unwrap());
+        // Flags still win.
+        assert_eq!(auth(creds("", "p", ""), &ctx), password("ctx-user", "p"));
+
+        let without_source = context(AuthConfig::Password {
+            username: "ctx-user".into(),
+            password: None,
+            password_env: None,
+        });
+        assert_eq!(auth(none(), &without_source), password("ctx-user", "ep"));
+
+        let mtls = context(AuthConfig::Mtls {
+            client_identity_path: "id.pem".into(),
+        });
+        assert!(matches!(auth(none(), &mtls), ResolvedAuth::Mtls { .. }));
     }
 
     #[test]

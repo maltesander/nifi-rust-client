@@ -568,6 +568,40 @@ async fn logout_deletes_the_token_even_if_the_server_fails() {
     assert!(!home.path().join(".nifictl/tokens/ctx").exists());
 }
 
+#[tokio::test]
+async fn environment_for_another_server_does_not_reach_a_named_context() {
+    let home = tempfile::tempdir().unwrap();
+    let (staging, prod) = (nifi().await, nifi().await);
+    mount_login(&staging, &jwt("admin")).await;
+    let config = password_config(
+        home.path(),
+        &staging.uri(),
+        "password_env = \"STAGING_PASSWORD\"",
+    );
+
+    let output = nifictl_in(home.path())
+        .env("NIFI_URL", prod.uri())
+        .env("NIFI_TOKEN", "prod-token")
+        .env("NIFI_USERNAME", "prod-user")
+        .env("NIFI_PASSWORD", "prod-password")
+        .env("STAGING_PASSWORD", "staging-password")
+        .arg("--config")
+        .arg(&config)
+        .args(["--context", "ctx", "status"])
+        .output()
+        .unwrap();
+
+    assert_ok(&output);
+    assert!(prod.received_requests().await.unwrap().is_empty());
+    assert!(!saw_token(&staging, "prod-token").await);
+    let requests = staging.received_requests().await.unwrap();
+    let login = requests.iter().find(|r| r.url.path().ends_with("/token"));
+    assert_eq!(
+        String::from_utf8_lossy(&login.unwrap().body),
+        "username=admin&password=staging-password"
+    );
+}
+
 // ── Hostile input ──────────────────────────────────────────────────────────
 
 /// An empty `HOME` stands for a missing one. Without `HOME`, the real home

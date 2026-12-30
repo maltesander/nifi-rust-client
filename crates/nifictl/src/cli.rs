@@ -40,16 +40,16 @@ pub(crate) struct GlobalArgs {
     #[arg(long, env = "NIFICTL_CONFIG", global = true)]
     pub(crate) config: Option<PathBuf>,
 
-    /// Override the active context from the config file
+    /// Use this context instead of the active one. It beats the NIFI_* variables
     #[arg(long, global = true)]
     pub(crate) context: Option<String>,
 
-    /// NiFi base URL (overrides context)
-    #[arg(long, env = "NIFI_URL", global = true)]
+    // NIFI_URL and NIFI_USERNAME are read in `dispatch`, because clap does not
+    // tell a flag from an environment variable and the two rank differently.
+    /// NiFi base URL (overrides context) [env: NIFI_URL]
+    #[arg(long, global = true)]
     pub(crate) url: Option<String>,
 
-    // NIFI_USERNAME is read in `dispatch`, because clap does not tell a flag
-    // from an environment variable and the two rank differently.
     /// NiFi username (overrides context) [env: NIFI_USERNAME]
     #[arg(long, global = true)]
     pub(crate) username: Option<String>,

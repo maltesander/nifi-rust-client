@@ -113,7 +113,8 @@ whether the change is safe for old and new servers.
 - Global flags apply to every subcommand, so a subcommand cannot define its own `--output`. Use
   `--output-file`.
 - The cached token belongs to one URL and username and must never be sent anywhere else.
-- Flags beat environment variables, which beat the context.
+- Flags beat environment variables, which beat the active context. A context named with `--context`
+  beats the variables, so that they never reach another server.
 - `--dry-run` sends nothing, for `GET` as well. Check all input before the first write.
 - Upload endpoints are not generated. Hand-written commands in `porcelain/` cover the useful ones.
 - Tests must use a temporary `HOME`, never the real `~/.nifictl`.
