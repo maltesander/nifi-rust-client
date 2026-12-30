@@ -20,8 +20,6 @@ pub fn emit_api(canonical: &CanonicalSpec, index: &EndpointIndex<'_>) -> Vec<(St
         by_tag.entry(ep.tag).or_default().push(ep);
     }
 
-    // Tag metadata (struct_name, module_name, accessor_fn) — pull from the latest
-    // version's TagGroup definition. This survives 4a; 4b moves it onto Canonical.
     let tag_meta = collect_tag_meta(canonical);
 
     let mut files: Vec<(String, String)> = Vec::new();
@@ -72,9 +70,10 @@ struct TagMeta<'a> {
     accessor_fn: &'a str,
 }
 
+/// Names of each tag, taken from the newest version that has it.
 fn collect_tag_meta(canonical: &CanonicalSpec) -> BTreeMap<&str, TagMeta<'_>> {
     let mut out: BTreeMap<&str, TagMeta<'_>> = BTreeMap::new();
-    for spec in canonical.per_version_specs.values() {
+    for (_version, spec) in canonical.specs_oldest_first().into_iter().rev() {
         for tag in &spec.tags {
             out.entry(tag.tag.as_str()).or_insert(TagMeta {
                 struct_name: tag.struct_name.as_str(),

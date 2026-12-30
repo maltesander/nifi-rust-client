@@ -8,7 +8,11 @@ pub fn emit_availability(canonical: &CanonicalSpec, index: &EndpointIndex<'_>) -
     let mut out = String::new();
     out.push_str("//! Generated endpoint availability table for canonical dynamic dispatch.\n\n");
 
-    let versions = canonical_versions(canonical);
+    let versions: Vec<String> = canonical
+        .specs_oldest_first()
+        .into_iter()
+        .map(|(version, _)| version.to_string())
+        .collect();
     emit_detected_version(&mut out, &versions);
     emit_version_from_str(&mut out, &versions);
     emit_supported_versions(&mut out, &versions);
@@ -109,17 +113,6 @@ pub fn emit_availability(canonical: &CanonicalSpec, index: &EndpointIndex<'_>) -
     );
 
     crate::util::format_source(&out)
-}
-
-/// Versions discovered in the canonical spec, in semver order.
-fn canonical_versions(canonical: &CanonicalSpec) -> Vec<String> {
-    // `per_version_specs` is a BTreeMap, so its keys are in lexical order, which
-    // misorders versions once a two-digit minor appears (e.g. "2.10.0" < "2.9.0"
-    // as strings). Sort by semver so `versions.last()` — used for
-    // `LATEST_NIFI_VERSION` — and the emitted tables reflect true version order.
-    let mut versions: Vec<String> = canonical.per_version_specs.keys().cloned().collect();
-    crate::util::sort_versions_semver(&mut versions);
-    versions
 }
 
 /// Rust variant name for a version string, e.g. `"2.9.0"` → `"V2_9_0"`.

@@ -27,12 +27,13 @@ enum MergedType {
         /// Fields that exist in every version with the same Rust type string.
         /// These can be emitted without extra Option wrapping.
         universal_fields: BTreeSet<String>,
-        /// Doc comment from the first version's TypeDef, if present.
+        /// Doc comment from the newest version that has the type.
         doc: Option<String>,
     },
     Entity {
         field: String,
         inner: String,
+        doc: Option<String>,
     },
     StringEnum {
         variants: BTreeSet<String>,
@@ -104,29 +105,17 @@ pub(super) fn merge_inline_enum(
     }
 }
 
-/// Entry point: merge type definitions from all API versions in the canonical spec
-/// and emit per-tag Rust source files containing union types.
+/// Merge the type definitions of all versions and emit one file per tag.
 ///
-/// Returns a list of `(filename, content)` pairs to write into `src/dynamic/types/`:
-/// - `"mod.rs"` — module declarations + glob re-exports
-/// - `"common.rs"` — types referenced by 0 or 2+ tags (across all versions)
-/// - `"<tag>.rs"` — one file per tag for types used exclusively by that tag
+/// Returns `(filename, content)` pairs for `$OUT_DIR/dynamic/types/`:
+/// - `"mod.rs"`: module declarations and glob re-exports
+/// - `"common.rs"`: types that no tag or several tags refer to
+/// - `"<tag>.rs"`: types that only this tag refers to
 pub fn emit_types(canonical: &CanonicalSpec) -> Vec<(String, String)> {
-    let specs: Vec<(&str, &ApiSpec)> = canonical
-        .per_version_specs
-        .iter()
-        .map(|(v, s)| (v.as_str(), s))
-        .collect();
-    emit_types_from_specs(&specs)
+    emit_types_from_specs(&canonical.specs_oldest_first())
 }
 
-/// Merge type definitions from all API versions and emit per-tag Rust source files
-/// containing union types where all fields are `Option<T>`.
-///
-/// Returns a list of `(filename, content)` pairs to write into `src/dynamic/types/`:
-/// - `"mod.rs"` — module declarations + glob re-exports
-/// - `"common.rs"` — types referenced by 0 or 2+ tags (across all versions)
-/// - `"<tag>.rs"` — one file per tag for types used exclusively by that tag
+/// `specs` must be ordered oldest first.
 fn emit_types_from_specs(specs: &[(&str, &ApiSpec)]) -> Vec<(String, String)> {
     let type_to_tags = build_type_to_tags(specs);
     let (merged, inline_enums) = merge_all_types(specs, &type_to_tags);
@@ -364,10 +353,16 @@ fn emit_merged_type(out: &mut String, name: &str, mt: &MergedType) {
             }
             out.push_str("}\n\n");
         }
-        MergedType::Entity { field, inner } => {
+        MergedType::Entity { field, inner, doc } => {
+            if let Some(d) = doc {
+                for line in d.lines() {
+                    out.push_str(&format!("/// {line}\n"));
+                }
+            }
             out.push_str("#[derive(Debug, Clone, Default, Deserialize, Serialize)]\n");
             out.push_str("#[serde(rename_all = \"camelCase\")]\n");
             out.push_str(&format!("pub struct {name} {{\n"));
+            out.push_str("    #[serde(skip_serializing_if = \"Option::is_none\")]\n");
             out.push_str(&format!(
                 "    pub {}: Option<{inner}>,\n",
                 escape_keyword(field)
@@ -423,7 +418,8 @@ fn merge_all_types(
     // Track: type_name -> number of versions this type appears in
     let mut type_version_count: BTreeMap<String, usize> = BTreeMap::new();
 
-    for (_version, spec) in specs {
+    // Newest first, so that the first definition seen (and its docs) wins.
+    for (_version, spec) in specs.iter().rev() {
         for td in &spec.all_types {
             match &td.kind {
                 TypeKind::Dto => {
@@ -490,6 +486,7 @@ fn merge_all_types(
                         .or_insert_with(|| MergedType::Entity {
                             field: field.clone(),
                             inner: inner.clone(),
+                            doc: td.doc.clone(),
                         });
                 }
                 TypeKind::StringEnum(variants) => {

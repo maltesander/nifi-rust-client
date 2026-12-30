@@ -117,6 +117,19 @@ impl CanonicalSpec {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// The per-version specs in semver order, oldest first. Iterating
+    /// `per_version_specs` directly gives lexical order, which puts "2.10.0"
+    /// before "2.9.0".
+    pub fn specs_oldest_first(&self) -> Vec<(&str, &ApiSpec)> {
+        let mut versions: Vec<String> = self.per_version_specs.keys().cloned().collect();
+        crate::util::sort_versions_semver(&mut versions);
+        versions
+            .iter()
+            .filter_map(|v| self.per_version_specs.get_key_value(v))
+            .map(|(v, spec)| (v.as_str(), spec))
+            .collect()
+    }
 }
 
 /// Merge all supported specs into a single canonical superset.

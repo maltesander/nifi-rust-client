@@ -5,7 +5,7 @@
 
 use nifi_rust_client::NifiClientBuilder;
 use nifi_rust_client::dynamic::DynamicClient;
-use nifi_rust_client::dynamic::types::CreateActiveRequestEntity;
+use nifi_rust_client::dynamic::types::{ComponentStateEntity, CreateActiveRequestEntity};
 use wiremock::matchers::{body_bytes, body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -69,4 +69,23 @@ async fn post_with_binary_body_returning_text_is_sent_as_post() {
         .unwrap();
 
     assert_eq!(checksum, "12345");
+}
+
+#[tokio::test]
+async fn unset_envelope_field_is_omitted_from_the_request_body() {
+    let server = MockServer::start().await;
+    let client = client_on(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/nifi-api/processors/p-1/state/clear-requests"))
+        .and(body_json(serde_json::json!({})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    client
+        .processors()
+        .clear_state("p-1", &ComponentStateEntity::default())
+        .await
+        .unwrap();
 }
