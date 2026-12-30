@@ -1,6 +1,6 @@
 //! Emitter for `dynamic/api/*.rs`.
 //!
-//! Generates one canonical struct per tag (e.g. `Flow<'a>`) holding a
+//! Generates one struct per tag (e.g. `Flow<'a>`) holding a
 //! borrow of `DynamicClient`. Endpoint methods start with a
 //! `require_endpoint(...)` availability check, then dispatch via the
 //! shared `NifiClient` HTTP helpers.
@@ -252,7 +252,7 @@ mod tests {
         let body = &proc_file.1;
         // Flat struct name
         assert!(body.contains("pub struct Processors"));
-        // Both endpoints as flat inherent methods — rustfmt wraps arg lists
+        // Both endpoints as flat inherent methods. rustfmt wraps arg lists
         // across lines, so check method name and `id: &str` separately.
         assert!(body.contains("pub async fn get_processor"));
         assert!(body.contains("pub async fn get_config"));

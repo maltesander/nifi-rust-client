@@ -344,7 +344,7 @@ fn emit_string_enum_generates_enum_and_display() {
         tags: vec![],
     };
 
-    // find the file that contains this type — with no tags it goes to common.rs
+    // find the file that contains this type, with no tags it goes to common.rs
     let files = emit_types(&spec);
     let common = files.iter().find(|(n, _)| n == "common.rs").unwrap();
 

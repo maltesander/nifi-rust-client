@@ -786,8 +786,8 @@ mod tests {
         emit_method(&ep, &EmitMode::Dynamic(ctx), &mut out);
         assert!(
             !out.contains("tracing::debug!"),
-            "dynamic emitter must NOT emit tracing::debug! — build_request \
-             in client.rs is the single request-side debug source. Got:\n{out}"
+            "dynamic emitter must not emit tracing::debug!, because \
+             build_request in client.rs already logs the request. Got:\n{out}"
         );
     }
 

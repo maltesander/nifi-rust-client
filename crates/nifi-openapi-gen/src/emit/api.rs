@@ -3,8 +3,8 @@ use crate::parser::{ApiSpec, TagGroup};
 
 /// Returns a list of `(filename, content)` pairs to write into `src/api/`.
 ///
-/// - `"mod.rs"` — module declarations + `impl NifiClient` accessors
-/// - `"<tag>.rs"` — one file per API tag with its resource struct and methods
+/// - `"mod.rs"`: module declarations + `impl NifiClient` accessors
+/// - `"<tag>.rs"`: one file per API tag with its resource struct and methods
 pub fn emit_api(spec: &ApiSpec) -> Vec<(String, String)> {
     emit_api_with_prefix(spec, "crate")
 }

@@ -25,8 +25,7 @@ pub(crate) fn response_return_type(ep: &Endpoint, types_path: &str, stream: bool
 }
 
 /// Descend through `Opt`/`List`/`Map` wrappers to find an inline string enum.
-/// Returns the cloned variant list if found, `None` otherwise. Used by both
-/// the static (per-version) and dynamic (canonical-superset) emitters.
+/// Returns the cloned variant list if found, `None` otherwise.
 pub(crate) fn extract_inline_enum_variants(ty: &FieldType) -> Option<Vec<String>> {
     match ty {
         FieldType::Enum(v) => Some(v.clone()),

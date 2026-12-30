@@ -249,7 +249,7 @@ fn static_post_octet_stream_uses_post_octet_stream_with_bytes_conversion() {
         out.contains("self.client.post_octet_stream("),
         "expected post_octet_stream dispatch; got:\n{out}"
     );
-    // Phase 3.3 added `data.into()` to convert Vec<u8> to bytes::Bytes.
+    // `data.into()` converts Vec<u8> to bytes::Bytes.
     assert!(
         out.contains("data.into()"),
         "expected data.into() (Bytes conversion); got:\n{out}"
@@ -419,7 +419,7 @@ fn static_delete_returning_entity_uses_delete_returning() {
 #[test]
 fn static_form_encoded_body_is_skipped() {
     // /access/token is the single form-encoded endpoint; its
-    // emitter-side output is intentionally empty — the client has a
+    // emitter-side output is empty, because the client has a
     // hand-written `login()` method instead.
     let ep = fixture(
         HttpMethod::Post,

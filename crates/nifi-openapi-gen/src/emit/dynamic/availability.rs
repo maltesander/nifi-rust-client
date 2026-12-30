@@ -6,7 +6,7 @@ use super::index::EndpointIndex;
 
 pub fn emit_availability(canonical: &CanonicalSpec, index: &EndpointIndex<'_>) -> String {
     let mut out = String::new();
-    out.push_str("//! Generated endpoint availability table for canonical dynamic dispatch.\n\n");
+    out.push_str("//! Generated endpoint availability tables for dynamic mode.\n\n");
 
     let versions: Vec<String> = canonical
         .specs_oldest_first()
@@ -30,7 +30,6 @@ pub fn emit_availability(canonical: &CanonicalSpec, index: &EndpointIndex<'_>) -
     }
     out.push_str("}\n\n");
 
-    // Display as "METHOD /path" — used by error messages.
     out.push_str("impl Endpoint {\n");
     out.push_str("    /// `\"METHOD /path\"` form, used by error messages and tracing.\n");
     out.push_str("    pub fn as_str(&self) -> &'static str {\n");
@@ -47,8 +46,7 @@ pub fn emit_availability(canonical: &CanonicalSpec, index: &EndpointIndex<'_>) -
     out.push_str("}\n\n");
 
     // Per-endpoint version set.
-    out.push_str("/// `(Endpoint, supported versions)` for every canonical endpoint.\n");
-    out.push_str("/// The string slices are static — they live in the binary.\n");
+    out.push_str("/// `(Endpoint, supported versions)` for every endpoint.\n");
     out.push_str("pub const ENDPOINT_AVAILABILITY: &[(Endpoint, &[&str])] = &[\n");
     for ep in &index.endpoints {
         let variant = endpoint_variant_name(&ep.key.method, &ep.key.path);
@@ -79,7 +77,7 @@ pub fn emit_availability(canonical: &CanonicalSpec, index: &EndpointIndex<'_>) -
         }
         let endpoint_versions = &ep.versions;
         for (param, versions) in &ep.query_param_versions {
-            // Skip params that exist in every supporting version — no guard needed.
+            // Skip params that exist in every version of the endpoint, they need no guard.
             if versions == endpoint_versions {
                 continue;
             }

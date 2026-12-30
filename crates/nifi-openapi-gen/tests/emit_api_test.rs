@@ -262,7 +262,7 @@ fn services_spec() -> ApiSpec {
 #[test]
 fn emit_flat_struct_no_sub_structs() {
     let out = all_output(&services_spec());
-    // Single flat struct named `Services` — no sub-resource helper structs.
+    // Single flat struct named `Services`, no sub-resource helper structs.
     assert!(out.contains("pub struct Services"), "{out}");
     assert!(
         !out.contains("ServicesConfigApi"),
@@ -746,7 +746,7 @@ fn emit_permissions_no_auth() {
 
 #[test]
 fn no_permissions_section_when_security_absent() {
-    // security: None means the spec field was absent — omit section entirely
+    // security: None means the spec field was absent, so the section is omitted
     let spec = ApiSpec {
         all_types: vec![],
         tags: vec![TagGroup {
@@ -881,9 +881,8 @@ fn emits_stream_variant_for_wildcard_with_query() {
     use nifi_openapi_gen::emit::emit_api;
     use nifi_openapi_gen::parser::*;
 
-    // Endpoint with `*/*` response and one query parameter — exercises
-    // the `emit_method_body_static` (with-query) path and its
-    // `get_bytes_stream_with_query` helper selection.
+    // Endpoint with `*/*` response and one query parameter. It must
+    // use the `get_bytes_stream_with_query` helper.
     let ep = Endpoint {
         method: HttpMethod::Get,
         path: "/y/{id}/content".into(),

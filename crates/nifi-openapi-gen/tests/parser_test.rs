@@ -254,10 +254,8 @@ fn load_full_nifi_spec() {
 
 #[test]
 fn parse_flat_endpoints_preserves_sub_path_order() {
-    // With Phase 5 the parser no longer buckets endpoints into sub-groups.
-    // The flat `endpoints` list must still contain every endpoint under the
-    // tag in insertion order (root endpoints first, then previously-sub-grouped
-    // endpoints in BTreeMap order).
+    // Endpoints on the tag's root path come first, then those of each sub-path
+    // in alphabetical order.
     let spec = load(&fixture("sub_paths.json"));
     let services = spec
         .tags

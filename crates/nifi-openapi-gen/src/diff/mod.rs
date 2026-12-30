@@ -1,16 +1,11 @@
 //! OpenAPI spec diff engine.
 //!
-//! Computes per-endpoint, per-type, per-field diffs between two
-//! [`ApiSpec`]s. The entry point is [`compute_diff`]; the submodules
-//! are implementation details.
+//! [`compute_diff`] compares two [`ApiSpec`]s by endpoint, type and field.
 //!
-//! - `endpoint` — endpoint-level diffing (paths, params, request
-//!   bodies, responses).
-//! - `types` — type-level diffing (struct fields, enum variants).
-//! - `index` — transitive-type-reachability walk used to associate
-//!   types with the tag (API group) that references them.
-//! - `report` — summary / is-breaking / semver-bump methods on
-//!   `VersionDiff`.
+//! - `endpoint`: paths, params, request bodies and responses
+//! - `types`: struct fields and enum variants
+//! - `index`: which tags use a type
+//! - `report`: text output and semver level of a `VersionDiff`
 
 mod endpoint;
 mod index;
