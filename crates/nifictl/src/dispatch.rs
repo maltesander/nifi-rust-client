@@ -267,6 +267,10 @@ async fn run_flow(command: FlowCommand, globals: &GlobalArgs) -> Result<(), CliE
         ));
     }
     let session = Session::new(globals)?;
+    let wait = WaitConfig {
+        timeout: wait_wire::parse_wait_timeout(&globals.wait_timeout)?,
+        ..Default::default()
+    };
     let ctx = session.ctx();
     confirm::run_for_flow(&command, &ctx)?;
 
@@ -294,8 +298,15 @@ async fn run_flow(command: FlowCommand, globals: &GlobalArgs) -> Result<(), CliE
             .await?
         }
         FlowCommand::Replace(args) => {
-            porcelain::flow::replace(&client, &args.pg_id, &args.file, args.stop_first, &ctx)
-                .await?
+            porcelain::flow::replace(
+                &client,
+                &args.pg_id,
+                &args.file,
+                args.stop_first,
+                wait,
+                &ctx,
+            )
+            .await?
         }
         FlowCommand::Generated(_) => unreachable!("handled in run()"),
     };

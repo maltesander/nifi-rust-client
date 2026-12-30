@@ -716,3 +716,101 @@ fn dry_run_wait_line_follows_the_block_on_stdout() {
         "{ops}"
     );
 }
+
+// ── flow replace --stop-first ──────────────────────────────────────────────
+
+fn replace(server: &MockServer, file: &Path) -> Output {
+    with_token(
+        server,
+        &["--yes", "--wait-timeout", "5s", "flow", "replace"],
+    )
+    .arg("pg")
+    .arg(file)
+    .arg("--stop-first")
+    .output()
+    .unwrap()
+}
+
+/// Accept stop and start requests, and report one running component on the
+/// first poll after the stop and none afterwards.
+async fn mount_stoppable_group(server: &MockServer) {
+    Mock::given(method("PUT"))
+        .and(path("/nifi-api/flow/process-groups/pg"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "pg" })))
+        .mount(server)
+        .await;
+    let group = |running: i32| {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "id": "pg", "revision": { "version": 1 }, "runningCount": running, "stoppedCount": 1
+        }))
+    };
+    Mock::given(method("GET"))
+        .and(path("/nifi-api/process-groups/pg"))
+        .respond_with(group(1))
+        .up_to_n_times(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/nifi-api/process-groups/pg"))
+        .respond_with(group(0))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn replace_checks_the_snapshot_before_stopping() {
+    let server = nifi().await;
+    mount_stoppable_group(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("bad.json");
+    std::fs::write(&bad, "{ nope").unwrap();
+    for file in [dir.path().join("missing.json"), bad] {
+        assert!(!replace(&server, &file).status.success());
+    }
+    assert_eq!(other_requests(&server).await, 0);
+}
+
+#[tokio::test]
+async fn replace_waits_for_the_group_to_stop() {
+    let server = nifi().await;
+    mount_stoppable_group(&server).await;
+    Mock::given(method("PUT"))
+        .and(path("/nifi-api/process-groups/pg/flow-contents"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let snapshot = dir.path().join("flow.json");
+    std::fs::write(&snapshot, "{}").unwrap();
+    assert_ok(&replace(&server, &snapshot));
+
+    let requests = server.received_requests().await.unwrap();
+    let replace_at = requests
+        .iter()
+        .position(|r| r.url.path().ends_with("/flow-contents"))
+        .unwrap();
+    let polls = requests[..replace_at]
+        .iter()
+        .filter(|r| r.url.path() == "/nifi-api/process-groups/pg")
+        .count();
+    assert!(polls >= 2, "expected to poll until stopped, saw {polls}");
+}
+
+#[tokio::test]
+async fn failed_replace_reports_the_stopped_group_and_keeps_the_exit_code() {
+    let server = nifi().await;
+    mount_stoppable_group(&server).await;
+    Mock::given(method("PUT"))
+        .and(path("/nifi-api/process-groups/pg/flow-contents"))
+        .respond_with(ResponseTemplate::new(409).set_body_string("busy"))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let snapshot = dir.path().join("flow.json");
+    std::fs::write(&snapshot, "{}").unwrap();
+    let output = replace(&server, &snapshot);
+    assert_eq!(output.status.code(), Some(7));
+    let err = stderr(&output);
+    assert!(err.contains("process group 'pg' is still stopped"), "{err}");
+    assert!(err.contains("busy"), "{err}");
+}

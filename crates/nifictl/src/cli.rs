@@ -91,7 +91,7 @@ pub(crate) struct GlobalArgs {
     #[arg(long, global = true)]
     pub(crate) wait: bool,
 
-    /// Timeout for --wait (e.g. "30s", "2m")
+    /// Timeout for --wait and `flow replace --stop-first` (e.g. "30s", "2m")
     #[arg(long = "wait-timeout", global = true, default_value = "30s")]
     pub(crate) wait_timeout: String,
 
@@ -395,7 +395,8 @@ pub(crate) struct FlowReplaceArgs {
     pub(crate) pg_id: String,
     /// Snapshot file previously produced by `nifictl flow export`
     pub(crate) file: PathBuf,
-    /// Stop the PG, replace, then restart (handles NiFi's "components are running" constraint)
+    /// Stop the group, wait until it has stopped, replace, then start it again.
+    /// NiFi refuses to replace running components
     #[arg(long = "stop-first")]
     pub(crate) stop_first: bool,
 }
