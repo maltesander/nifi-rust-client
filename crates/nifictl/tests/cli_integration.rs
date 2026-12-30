@@ -1,8 +1,6 @@
-use std::process::Command;
+mod common;
 
-fn nifictl() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_nifictl"))
-}
+use common::{nifictl, nifictl_in};
 
 #[test]
 fn help_shows_resources() {
@@ -39,7 +37,7 @@ fn completions_bash() {
 
 #[test]
 fn password_is_hidden_from_help() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_nifictl"))
+    let output = nifictl()
         .arg("--help")
         .output()
         .expect("run nifictl --help");
@@ -51,17 +49,15 @@ fn password_is_hidden_from_help() {
     );
 }
 
-/// Passing `--password` on the CLI must emit the visibility warning to
-/// stderr (via `resolve_password_input` → `warn_password_flag_used`).
-/// `--dry-run` means no network call is attempted; `ops stop-pg` is just
-/// a convenient subcommand that routes through the password resolver.
+/// `--password` must print the visibility warning. `--dry-run` keeps the
+/// command from connecting.
 #[test]
 fn password_flag_triggers_visibility_warning() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_nifictl"))
+    let output = nifictl()
         .env_remove("NIFI_PASSWORD")
         .args([
             "--url",
-            "http://127.0.0.1:1", // unreachable — we don't actually connect
+            "http://127.0.0.1:1", // unreachable, nothing connects here
             "--username",
             "admin",
             "--password",
@@ -83,7 +79,7 @@ fn password_flag_triggers_visibility_warning() {
 
 #[test]
 fn token_is_hidden_from_help() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_nifictl"))
+    let output = nifictl()
         .arg("--help")
         .output()
         .expect("run nifictl --help");
@@ -95,17 +91,15 @@ fn token_is_hidden_from_help() {
     );
 }
 
-/// Passing `--token` on the CLI must emit the visibility warning to stderr
-/// (via `resolve_token_input` → `warn_token_flag_used`). Status would
-/// normally hit the network, but the unreachable URL means the warning
-/// fires before the connection error and is captured first.
+/// `--token` must print the visibility warning. The command then fails,
+/// because the URL is unreachable.
 #[test]
 fn token_flag_triggers_visibility_warning() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_nifictl"))
+    let output = nifictl()
         .env_remove("NIFI_TOKEN")
         .args([
             "--url",
-            "http://127.0.0.1:1", // unreachable — we don't actually connect
+            "http://127.0.0.1:1", // unreachable, nothing connects here
             "--token",
             "shh",
             "status",
@@ -119,11 +113,10 @@ fn token_flag_triggers_visibility_warning() {
     );
 }
 
-/// The warning must NOT fire when the token is supplied via the
-/// `NIFI_TOKEN` env var — that path skips `warn_token_flag_used`.
+/// A token from `NIFI_TOKEN` is not visible to others, so there is no warning.
 #[test]
 fn token_env_does_not_trigger_visibility_warning() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_nifictl"))
+    let output = nifictl()
         .env("NIFI_TOKEN", "shh")
         .args([
             "--url",
@@ -143,11 +136,11 @@ fn token_env_does_not_trigger_visibility_warning() {
     );
 }
 
-/// The warning must NOT fire when the password is supplied via the
-/// `NIFI_PASSWORD` env var — that path skips `warn_password_flag_used`.
+/// A password from `NIFI_PASSWORD` is not visible to others, so there is no
+/// warning.
 #[test]
 fn password_env_does_not_trigger_visibility_warning() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_nifictl"))
+    let output = nifictl()
         .env("NIFI_PASSWORD", "shh")
         .args([
             "--url",
@@ -311,7 +304,7 @@ fn dry_run_on_ops_stop_pg_does_not_connect() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("DRY RUN \u{2014} would send:"),
+        stdout.contains("DRY RUN, would send:"),
         "stdout should contain dry-run preamble: {stdout}"
     );
     assert!(
@@ -324,9 +317,7 @@ fn dry_run_on_ops_stop_pg_does_not_connect() {
     );
 }
 
-/// Regression pin for Task 4 — `--help` must list every generated
-/// resource at the top level, regardless of flatten vs explicit
-/// enumeration.
+/// `--help` must list every generated resource at the top level.
 #[test]
 fn help_lists_all_generated_resources() {
     let output = nifictl()
@@ -380,9 +371,7 @@ fn help_lists_all_generated_resources() {
     }
 }
 
-/// C9 — top-level `--help` must NOT advertise the deprecated
-/// snake/no-separator names. Aliases keep working but should not be
-/// surfaced to new users.
+/// Deprecated resource names keep working, but `--help` must not show them.
 #[test]
 fn deprecated_snake_names_not_in_help() {
     let output = nifictl()
@@ -416,7 +405,7 @@ fn deprecated_snake_names_not_in_help() {
     }
 }
 
-/// C9 — kebab-case canonical name parses cleanly.
+/// The canonical kebab-case name parses.
 #[test]
 fn kebab_canonical_name_parses() {
     let output = nifictl()
@@ -431,8 +420,7 @@ fn kebab_canonical_name_parses() {
     );
 }
 
-/// C9 — backward-compat: previous snake-case alias still works for one
-/// release cycle.
+/// The deprecated snake_case alias still parses.
 #[test]
 fn snake_alias_still_works() {
     let output = nifictl()
@@ -616,9 +604,8 @@ fn dry_run_on_flow_replace_stop_first_prints_all_four_requests() {
     );
 }
 
-/// `login` with a password-auth context and no password source, in a
-/// non-TTY process, must refuse with a clear error — not hang on a
-/// hidden prompt.
+/// `login` without any password source and without a terminal must fail with
+/// a clear error instead of waiting for input.
 #[test]
 fn login_password_auth_non_tty_no_password_refuses() {
     let dir = tempfile::tempdir().unwrap();
@@ -658,10 +645,8 @@ username = "admin"
     );
 }
 
-/// The existing context-with-password-env error message still fires
-/// when the env var is explicitly referenced but missing — the
-/// interactive-prompt code path only engages when NO password source
-/// is configured at all.
+/// A context that names a `password_env` variable must report that variable
+/// when it is missing, and must not prompt.
 #[test]
 fn login_with_missing_password_env_still_errors_cleanly() {
     let dir = tempfile::tempdir().unwrap();
@@ -720,9 +705,8 @@ async fn hint_fires_on_401() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let mock = MockServer::start().await;
-    // /flow/about is the version-detect probe — answer with 401 so the
-    // token-auth status flow surfaces NifiError::Unauthorized, which
-    // maps to the login-hint.
+    // /flow/about is the version probe. A 401 there becomes
+    // NifiError::Unauthorized, which has the login hint.
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
         .respond_with(ResponseTemplate::new(401).set_body_string("unauthenticated"))
@@ -796,9 +780,8 @@ password_env = "TEST_NIFI_PW"
     )
     .unwrap();
 
-    let output = nifictl()
+    let output = nifictl_in(home.path())
         .args(["--config", &config_path.to_string_lossy(), "login"])
-        .env("HOME", home.path())
         .env("TEST_NIFI_PW", "pw")
         .output()
         .expect("failed to run nifictl");
@@ -863,8 +846,8 @@ async fn hint_fires_on_404() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let mock = MockServer::start().await;
-    // /flow/about must succeed so version detection passes — the 404 has
-    // to come from the subsequent resource call, not version detection.
+    // Version detection must succeed, so that the 404 comes from the
+    // resource request.
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({

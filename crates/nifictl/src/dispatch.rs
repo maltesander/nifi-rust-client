@@ -80,7 +80,7 @@ async fn dispatch_resource(
     yes: bool,
     wait: bool,
     wait_timeout: &str,
-    output: &str,
+    output: output::OutputFormat,
 ) -> Result<(), error::CliError> {
     let cfg = load_config(config_path)?;
     let context = resolve_context(&cfg, context_name_override)?;
@@ -140,9 +140,7 @@ async fn dispatch_resource(
         ));
     }
 
-    let fmt = output::OutputFormat::parse(output).map_err(error::CliError::User)?;
-    let resolved = fmt.resolve();
-    output::render(&result, &resolved, &[], &mut std::io::stdout()).map_err(error::CliError::Io)
+    output::render(&result, output.resolve(), &mut std::io::stdout()).map_err(error::CliError::Io)
 }
 
 /// Route every uniform generated-resource variant through `dispatch_resource`
@@ -168,7 +166,7 @@ macro_rules! dispatch_uniform {
             $cli.yes,
             $cli.wait,
             &$cli.wait_timeout,
-            &$cli.output,
+            $cli.output,
         )
         .await
     };
@@ -209,9 +207,7 @@ pub(crate) async fn run(cli: Cli) -> Result<(), error::CliError> {
             )?;
             let client = params.build_client_with_cache(&context_name).await?;
             let result = porcelain::status::status(&client).await?;
-            let fmt = output::OutputFormat::parse(&cli.output).map_err(error::CliError::User)?;
-            let resolved = fmt.resolve();
-            output::render(&result, &resolved, &[], &mut std::io::stdout())
+            output::render(&result, cli.output.resolve(), &mut std::io::stdout())
                 .map_err(error::CliError::Io)
         }
         Commands::Config(cmd) => handle_config(cmd, cli.config.as_deref()).await,
@@ -295,9 +291,7 @@ pub(crate) async fn run(cli: Cli) -> Result<(), error::CliError> {
                 porcelain::ops::wait_for_ops(&client, &cmd, config).await?;
             }
 
-            let fmt = output::OutputFormat::parse(&cli.output).map_err(error::CliError::User)?;
-            let resolved = fmt.resolve();
-            output::render(&result, &resolved, &[], &mut std::io::stdout())
+            output::render(&result, cli.output.resolve(), &mut std::io::stdout())
                 .map_err(error::CliError::Io)
         }
         Commands::Completions { shell } => {
@@ -329,7 +323,7 @@ pub(crate) async fn run(cli: Cli) -> Result<(), error::CliError> {
                     cli.yes,
                     cli.wait,
                     &cli.wait_timeout,
-                    &cli.output,
+                    cli.output,
                 )
                 .await;
             }
@@ -423,9 +417,7 @@ pub(crate) async fn run(cli: Cli) -> Result<(), error::CliError> {
                 FlowCommand::Generated(_) => unreachable!("handled above"),
             };
 
-            let fmt = output::OutputFormat::parse(&cli.output).map_err(error::CliError::User)?;
-            let resolved = fmt.resolve();
-            output::render(&result, &resolved, &[], &mut std::io::stdout())
+            output::render(&result, cli.output.resolve(), &mut std::io::stdout())
                 .map_err(error::CliError::Io)
         }
         // Every remaining arm has the same shape: unwrap the inner

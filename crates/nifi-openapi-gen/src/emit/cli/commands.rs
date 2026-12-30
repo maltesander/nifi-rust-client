@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::content_type::RequestBodyKind;
+use crate::content_type::{RequestBodyKind, ResponseBodyKind};
 use crate::parser::{ApiSpec, Endpoint, HttpMethod, PathParam, QueryParamType, TagGroup};
 use crate::util::format_source;
 
@@ -11,7 +11,7 @@ use crate::util::format_source;
 /// canonical fn_names that match the dynamic dispatch layer (which
 /// canonicalizes by `(path, method)` using the oldest version's name).
 ///
-/// Returns a `Vec<(filename, source)>` — currently a single
+/// Returns a `Vec<(filename, source)>`, currently a single
 /// `"generated_cli.rs"` file containing all generated CLI code.
 pub fn emit_cli(all_specs: &[(String, ApiSpec)]) -> Vec<(String, String)> {
     let (_latest_ver, spec) = all_specs
@@ -25,7 +25,7 @@ pub fn emit_cli(all_specs: &[(String, ApiSpec)]) -> Vec<(String, String)> {
 
     let mut out = String::new();
 
-    out.push_str("// Auto-generated — do not edit\n");
+    out.push_str("// Auto-generated, do not edit\n");
     out.push_str("use serde_json::Value;\n\n");
 
     // Collect tags that have at least one emittable endpoint
@@ -93,11 +93,7 @@ fn is_skipped_body_kind(ep: &Endpoint) -> bool {
     )
 }
 
-/// The resource name used in CLI subcommand variants.
-///
-/// Task 2.1 flattened `TagGroup::struct_name` to the bare tag name
-/// (e.g. `"Processors"` rather than `"ProcessorsApi"`), so this is a
-/// direct clone of `struct_name`.
+/// The resource name used in CLI subcommand variants, e.g. `Processors`.
 fn resource_name(tag: &TagGroup) -> String {
     tag.struct_name.clone()
 }
@@ -146,7 +142,7 @@ fn emit_tag_code(out: &mut String, tag: &TagGroup, canonical: &HashMap<Canonical
 
     out.push_str(&format!("// === {} ===\n\n", variant_base));
 
-    // Command entries — one per emittable endpoint. Command name is derived
+    // Command entries, one per emittable endpoint. Command name is derived
     // from `fn_name` (kebab-case), which is guaranteed unique per tag by
     // `naming::check_collisions`, so no deduplication pass is needed.
     let mut commands: Vec<CommandEntry> = Vec::new();
@@ -221,7 +217,7 @@ fn emit_args_struct(out: &mut String, cmd: &CommandEntry<'_>) {
     out.push_str("#[derive(clap::Args)]\n");
     out.push_str(&format!("pub struct {} {{\n", cmd.args_name));
 
-    // Path params — all positional, in declaration order.
+    // Path params, all positional, in declaration order.
     for pp in &ep.path_params {
         if let Some(doc) = &pp.doc {
             out.push_str(&format!("    /// {}\n", escape_doc(doc)));
@@ -295,10 +291,6 @@ fn emit_handler(
     out.push_str("    ctx: &crate::dry_run::CliCtx<'_>,\n");
     out.push_str(") -> Result<crate::output::CliOutput, crate::error::CliError> {\n");
 
-    // Canonical dynamic path has no traits — the concrete resource struct is
-    // returned directly and its methods are inherent. No import needed.
-    let _ = cmd;
-
     // Flat API: a single accessor returns the resource struct, then the method
     // is called directly with all path params as regular arguments.
     let api_access = format!("client.{}()", tag.accessor_fn);
@@ -314,39 +306,32 @@ fn emit_handler(
         out.push_str("        .map_err(|e| crate::error::CliError::User(format!(\"invalid request body: {e}\")))?;\n");
     }
 
-    // --- Dry-run branch (mutating methods only) ---
-    if is_mutating(&ep.method) {
-        emit_path_substitution(out, ep);
-        emit_query_pairs(out, ep);
-        let method_str = match ep.method {
-            HttpMethod::Get => "GET",
-            HttpMethod::Post => "POST",
-            HttpMethod::Put => "PUT",
-            HttpMethod::Delete => "DELETE",
-        };
-        out.push_str("    if ctx.dry_run {\n");
-        out.push_str("        let url = crate::dry_run::format_url(ctx.base_url, &substituted_path, &query_pairs);\n");
-        if ep.request_type.is_some()
-            && (ep.method == HttpMethod::Post || ep.method == HttpMethod::Put)
-        {
-            out.push_str(&format!(
-                "        crate::dry_run::print(&mut std::io::stdout(), {method_str:?}, &url, Some(&body_json))\n"
-            ));
-        } else {
-            out.push_str(&format!(
-                "        crate::dry_run::print(&mut std::io::stdout(), {method_str:?}, &url, None)\n"
-            ));
-        }
-        out.push_str("            .map_err(crate::error::CliError::Io)?;\n");
-        out.push_str("        return Ok(crate::output::CliOutput::Empty);\n");
-        out.push_str("    }\n");
+    // --- Dry-run branch ---
+    emit_path_substitution(out, ep);
+    emit_query_pairs(out, ep);
+    let method_str = match ep.method {
+        HttpMethod::Get => "GET",
+        HttpMethod::Post => "POST",
+        HttpMethod::Put => "PUT",
+        HttpMethod::Delete => "DELETE",
+    };
+    out.push_str("    if ctx.dry_run {\n");
+    out.push_str("        let url = crate::dry_run::format_url(ctx.base_url, &substituted_path, &query_pairs);\n");
+    if ep.request_type.is_some() && (ep.method == HttpMethod::Post || ep.method == HttpMethod::Put)
+    {
+        out.push_str(&format!(
+            "        crate::dry_run::print(&mut std::io::stdout(), {method_str:?}, &url, Some(&body_json))\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "        crate::dry_run::print(&mut std::io::stdout(), {method_str:?}, &url, None)\n"
+        ));
     }
+    out.push_str("            .map_err(crate::error::CliError::Io)?;\n");
+    out.push_str("        return Ok(crate::output::CliOutput::Empty);\n");
+    out.push_str("    }\n");
 
     // --- Confirmation branch (DELETE only) ---
-    // Only the first path param is referenced in the prompt — see
-    // `emit_confirm_what_expr` for the rationale. Additional path
-    // segments (e.g. the {assetId} in /connectors/{id}/assets/{assetId})
-    // are intentionally omitted from the prompt to keep it readable.
     if ep.method == HttpMethod::Delete {
         let what_expr = emit_confirm_what_expr(&tag.tag, &ep.path_params);
         out.push_str(&format!(
@@ -354,7 +339,7 @@ fn emit_handler(
         ));
     }
 
-    // Build method call arguments — all path params are passed in order.
+    // Build method call arguments. All path params are passed in order.
     let mut call_args = Vec::new();
     for pp in &ep.path_params {
         call_args.push(format!("&args.{}", rust_ident(&pp.name)));
@@ -407,7 +392,7 @@ fn emit_handler(
         }
     }
 
-    // Header params (e.g. Filename, Range) — passed as Option<&str> or &str
+    // Header params (e.g. Filename, Range), passed as Option<&str> or &str
     for hp in &ep.header_params {
         let field = rust_ident(&hp.rust_name);
         if hp.required {
@@ -429,18 +414,22 @@ fn emit_handler(
     let key = canonical_key(&tag.tag, &ep.path, &ep.method);
     let method_name = canonical.get(&key).unwrap_or(&ep.fn_name);
 
-    out.push_str(&format!(
-        "    let result = {api_access}.{method_name}({args_str}).await?;\n",
-    ));
-
-    // Return value
-    if ep.response_type.is_some() {
-        out.push_str("    let value = serde_json::to_value(&result)\n");
-        out.push_str("        .map_err(|e| crate::error::CliError::User(format!(\"serialization error: {e}\")))?;\n");
-        out.push_str("    Ok(crate::output::CliOutput::Single(value))\n");
-    } else {
-        out.push_str("    Ok(crate::output::CliOutput::Empty)\n");
-    }
+    let call = format!("{api_access}.{method_name}({args_str}).await?");
+    let returned = match &ep.response_kind {
+        ResponseBodyKind::Json { .. } => {
+            format!("    crate::output::CliOutput::from_entity(&{call})\n")
+        }
+        ResponseBodyKind::Text | ResponseBodyKind::Xml => {
+            format!("    Ok(crate::output::CliOutput::Text({call}))\n")
+        }
+        ResponseBodyKind::OctetStream | ResponseBodyKind::Wildcard => {
+            format!("    Ok(crate::output::CliOutput::Bytes({call}))\n")
+        }
+        ResponseBodyKind::Empty => {
+            format!("    {call};\n    Ok(crate::output::CliOutput::Empty)\n")
+        }
+    };
+    out.push_str(&returned);
 
     out.push_str("}\n\n");
 }
@@ -495,16 +484,9 @@ fn rust_ident(name: &str) -> String {
     }
 }
 
-fn is_mutating(method: &HttpMethod) -> bool {
-    matches!(
-        method,
-        HttpMethod::Post | HttpMethod::Put | HttpMethod::Delete
-    )
-}
-
 /// Emit a Rust fragment that builds `let substituted_path: String = ...`
-/// with each `{placeholder}` in `ep.path` replaced by the value of the
-/// corresponding `args.<field>` at runtime.
+/// with each `{placeholder}` in `ep.path` replaced by the percent-encoded
+/// value of the corresponding `args.<field>` at runtime.
 fn emit_path_substitution(out: &mut String, ep: &Endpoint) {
     if ep.path_params.is_empty() {
         out.push_str(&format!(
@@ -519,8 +501,13 @@ fn emit_path_substitution(out: &mut String, ep: &Endpoint) {
         for pp in &ep.path_params {
             let placeholder = format!("{{{}}}", pp.name);
             let field = rust_ident(&pp.name);
+            let encode = if pp.multi_segment {
+                "encode_multi_segment"
+            } else {
+                "encode_segment"
+            };
             out.push_str(&format!(
-                "    substituted_path = substituted_path.replace({placeholder:?}, &args.{field});\n"
+                "    substituted_path = substituted_path.replace({placeholder:?}, &crate::dry_run::{encode}(&args.{field}));\n"
             ));
         }
     }
@@ -577,10 +564,8 @@ fn emit_query_pairs(out: &mut String, ep: &Endpoint) {
 }
 
 /// Build the `format!(...)` expression embedded in a DELETE handler's
-/// `confirm_destructive` call. Only the first path param (if any) is
-/// included — by design, since that is always the primary-resource
-/// identifier and additional path segments (e.g. sub-resource UUIDs
-/// on two-param paths) add noise to the prompt.
+/// `confirm_destructive` call. To keep the prompt short it names only the
+/// first path param, which identifies the main resource.
 fn emit_confirm_what_expr(tag_name: &str, path_params: &[PathParam]) -> String {
     match path_params.first() {
         Some(first) => {
@@ -724,7 +709,7 @@ mod tests {
             src.contains("ProcessorsCommand"),
             "missing ProcessorsCommand enum"
         );
-        // Flat command name is derived from fn_name — `get_processor` →
+        // The command name is derived from fn_name: `get_processor` →
         // `get-processor`, variant `GetProcessor`, args struct
         // `ProcessorsGetProcessorArgs`.
         assert!(
@@ -776,36 +761,68 @@ mod tests {
         );
     }
 
-    #[test]
-    fn emit_get_has_no_dry_run_branch() {
-        let ep_get = make_endpoint(
-            HttpMethod::Get,
-            "get_processor",
-            "/processors/{id}",
-            vec![PathParam {
-                name: "id".to_string(),
-                doc: None,
-                multi_segment: false,
-            }],
-            Some("ProcessorEntity"),
-        );
-        let spec = make_spec(vec![make_tag("Processors", vec![ep_get])]);
+    /// The source of the handler for a single endpoint tagged `Flow`.
+    fn handler_source(ep: Endpoint) -> String {
+        let spec = make_spec(vec![make_tag("Flow", vec![ep])]);
         let files = emit_cli(&[("2.8.0".to_string(), spec)]);
         let src = &files[0].1;
+        let start = src.find("async fn handle_flow_").expect("handler missing");
+        src[start..].to_string()
+    }
 
-        let get_handler_start = src
-            .find("async fn handle_processors_get_processor")
-            .expect("get handler missing");
-        let rest = &src[get_handler_start..];
-        let next_fn = rest[1..]
-            .find("\nasync fn ")
-            .map(|i| i + 1)
-            .unwrap_or(rest.len());
-        let handler_body = &rest[..next_fn];
-        assert!(
-            !handler_body.contains("if ctx.dry_run"),
-            "GET handler body must not contain dry-run branch: {handler_body}"
-        );
+    #[test]
+    fn get_has_a_dry_run_branch_before_the_call() {
+        let src = handler_source(make_endpoint(
+            HttpMethod::Get,
+            "get_about",
+            "/flow/about",
+            vec![],
+            Some("AboutEntity"),
+        ));
+        let dry_run = src.find("if ctx.dry_run").expect("no dry-run branch");
+        let call = src.find(".get_about(").expect("no call");
+        assert!(dry_run < call, "{src}");
+    }
+
+    #[test]
+    fn every_response_kind_reaches_the_output() {
+        let json = ResponseBodyKind::Json {
+            schema_ref: "serde_json::Value".to_string(),
+        };
+        for (kind, expected) in [
+            (json, "CliOutput::from_entity("),
+            (ResponseBodyKind::Text, "CliOutput::Text("),
+            (ResponseBodyKind::Xml, "CliOutput::Text("),
+            (ResponseBodyKind::OctetStream, "CliOutput::Bytes("),
+            (ResponseBodyKind::Wildcard, "CliOutput::Bytes("),
+        ] {
+            // Only responses with a named schema have a `response_type`.
+            let mut ep = make_endpoint(HttpMethod::Get, "get_it", "/flow/it", vec![], None);
+            ep.response_kind = kind.clone();
+            let src = handler_source(ep);
+            assert!(src.contains(expected), "{kind:?}: {src}");
+        }
+    }
+
+    #[test]
+    fn dry_run_path_encoding_depends_on_the_param() {
+        for (multi_segment, expected) in
+            [(false, "encode_segment("), (true, "encode_multi_segment(")]
+        {
+            let param = PathParam {
+                name: "id".to_string(),
+                doc: None,
+                multi_segment,
+            };
+            let src = handler_source(make_endpoint(
+                HttpMethod::Get,
+                "get_it",
+                "/flow/{id}",
+                vec![param],
+                None,
+            ));
+            assert!(src.contains(expected), "{src}");
+        }
     }
 
     #[test]

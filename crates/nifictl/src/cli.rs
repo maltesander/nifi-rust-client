@@ -9,6 +9,7 @@
 use std::path::PathBuf;
 
 use crate::generated;
+use crate::output::OutputFormat;
 
 /// Multi-line `--version` output: nifictl version on the first line,
 /// then the list of supported NiFi spec versions and the default.
@@ -67,26 +68,9 @@ pub(crate) struct Cli {
     #[arg(long, global = true)]
     pub(crate) insecure: bool,
 
-    /// Output format
-    ///
-    /// `table` was removed: it never produced a true table — only a
-    /// best-effort JSON-flattened pseudo-table that broke on nested DTOs.
-    /// `auto` (the default) renders human-friendly text on a TTY and
-    /// JSON when piped, which is what most users actually want.
-    #[arg(
-        short,
-        long,
-        default_value = "auto",
-        global = true,
-        value_parser = clap::builder::PossibleValuesParser::new([
-            "auto",
-            "json",
-            "json-compact",
-            "yaml",
-            "raw",
-        ]),
-    )]
-    pub(crate) output: String,
+    /// Output format. `auto` prints a table on a terminal and JSON otherwise
+    #[arg(short, long, value_enum, default_value = "auto", global = true)]
+    pub(crate) output: OutputFormat,
 
     /// Increase log verbosity (-v info, -vv debug, -vvv trace)
     #[arg(short, long, action = clap::ArgAction::Count, global = true)]

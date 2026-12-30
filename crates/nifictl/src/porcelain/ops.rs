@@ -36,7 +36,7 @@ pub async fn start_pg(
     ctx: &CliCtx<'_>,
 ) -> Result<CliOutput, CliError> {
     if ctx.dry_run {
-        let path = format!("/flow/process-groups/{pg_id}");
+        let path = format!("/flow/process-groups/{}", dry_run::encode_segment(pg_id));
         let url = dry_run::format_url(ctx.base_url, &path, &[]);
         let body = json!({ "id": pg_id, "state": "RUNNING" });
         dry_run::print(&mut std::io::stdout(), "PUT", &url, Some(&body)).map_err(CliError::Io)?;
@@ -61,7 +61,7 @@ pub async fn stop_pg(
     ctx: &CliCtx<'_>,
 ) -> Result<CliOutput, CliError> {
     if ctx.dry_run {
-        let path = format!("/flow/process-groups/{pg_id}");
+        let path = format!("/flow/process-groups/{}", dry_run::encode_segment(pg_id));
         let url = dry_run::format_url(ctx.base_url, &path, &[]);
         let body = json!({ "id": pg_id, "state": "STOPPED" });
         dry_run::print(&mut std::io::stdout(), "PUT", &url, Some(&body)).map_err(CliError::Io)?;
@@ -80,7 +80,10 @@ pub async fn enable_services(
     ctx: &CliCtx<'_>,
 ) -> Result<CliOutput, CliError> {
     if ctx.dry_run {
-        let path = format!("/flow/process-groups/{pg_id}/controller-services");
+        let path = format!(
+            "/flow/process-groups/{}/controller-services",
+            dry_run::encode_segment(pg_id)
+        );
         let url = dry_run::format_url(ctx.base_url, &path, &[]);
         let body = json!({ "id": pg_id, "state": "ENABLED" });
         dry_run::print(&mut std::io::stdout(), "PUT", &url, Some(&body)).map_err(CliError::Io)?;
@@ -103,7 +106,10 @@ pub async fn disable_services(
     ctx: &CliCtx<'_>,
 ) -> Result<CliOutput, CliError> {
     if ctx.dry_run {
-        let path = format!("/flow/process-groups/{pg_id}/controller-services");
+        let path = format!(
+            "/flow/process-groups/{}/controller-services",
+            dry_run::encode_segment(pg_id)
+        );
         let url = dry_run::format_url(ctx.base_url, &path, &[]);
         let body = json!({ "id": pg_id, "state": "DISABLED" });
         dry_run::print(&mut std::io::stdout(), "PUT", &url, Some(&body)).map_err(CliError::Io)?;

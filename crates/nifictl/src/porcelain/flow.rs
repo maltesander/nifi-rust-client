@@ -28,7 +28,10 @@ pub async fn export(
     ctx: &CliCtx<'_>,
 ) -> Result<CliOutput, CliError> {
     if ctx.dry_run {
-        let path = format!("/process-groups/{pg_id}/download");
+        let path = format!(
+            "/process-groups/{}/download",
+            dry_run::encode_segment(pg_id)
+        );
         let mut query: Vec<(&str, String)> = Vec::new();
         if include_referenced_services {
             query.push(("includeReferencedServices", "true".to_string()));
@@ -84,7 +87,10 @@ pub async fn import(
         .unwrap_or_else(|| "imported".to_string());
 
     if ctx.dry_run {
-        let path = format!("/process-groups/{parent_pg_id}/process-groups/upload");
+        let path = format!(
+            "/process-groups/{}/process-groups/upload",
+            dry_run::encode_segment(parent_pg_id)
+        );
         let url = dry_run::format_url(ctx.base_url, &path, &[]);
         // A full snapshot can be megabytes; summarise the multipart parts
         // rather than dumping the whole body.
@@ -149,19 +155,29 @@ pub async fn replace(
     if ctx.dry_run {
         if stop_first {
             // 0. stop
-            let stop_url =
-                dry_run::format_url(ctx.base_url, &format!("/flow/process-groups/{pg_id}"), &[]);
+            let stop_url = dry_run::format_url(
+                ctx.base_url,
+                &format!("/flow/process-groups/{}", dry_run::encode_segment(pg_id)),
+                &[],
+            );
             let stop_body = serde_json::json!({ "id": pg_id, "state": "STOPPED" });
             dry_run::print(&mut std::io::stderr(), "PUT", &stop_url, Some(&stop_body))
                 .map_err(CliError::Io)?;
         }
         // 1. GET the target to show where the revision comes from.
-        let get_url = dry_run::format_url(ctx.base_url, &format!("/process-groups/{pg_id}"), &[]);
+        let get_url = dry_run::format_url(
+            ctx.base_url,
+            &format!("/process-groups/{}", dry_run::encode_segment(pg_id)),
+            &[],
+        );
         dry_run::print(&mut std::io::stderr(), "GET", &get_url, None).map_err(CliError::Io)?;
         // 2. PUT the replace — summarise rather than inlining the snapshot.
         let put_url = dry_run::format_url(
             ctx.base_url,
-            &format!("/process-groups/{pg_id}/flow-contents"),
+            &format!(
+                "/process-groups/{}/flow-contents",
+                dry_run::encode_segment(pg_id)
+            ),
             &[],
         );
         let put_body = serde_json::json!({
@@ -173,8 +189,11 @@ pub async fn replace(
             .map_err(CliError::Io)?;
         if stop_first {
             // 3. start
-            let start_url =
-                dry_run::format_url(ctx.base_url, &format!("/flow/process-groups/{pg_id}"), &[]);
+            let start_url = dry_run::format_url(
+                ctx.base_url,
+                &format!("/flow/process-groups/{}", dry_run::encode_segment(pg_id)),
+                &[],
+            );
             let start_body = serde_json::json!({ "id": pg_id, "state": "RUNNING" });
             dry_run::print(&mut std::io::stderr(), "PUT", &start_url, Some(&start_body))
                 .map_err(CliError::Io)?;
