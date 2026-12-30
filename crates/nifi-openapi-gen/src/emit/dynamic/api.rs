@@ -265,13 +265,10 @@ mod tests {
         assert!(!body.contains("pub fn config"));
     }
 
-    /// Regression: the dynamic emitter must substitute camelCase path-param
-    /// placeholders. The parser snake_cases `PathParam::name`, so the
-    /// generated `.replace(...)` call must target the *normalized*
-    /// placeholder in the path template — otherwise the URL is sent to NiFi
-    /// with a literal `{componentId}` segment.
+    /// The parser converts param names to snake_case, the path in the spec keeps
+    /// the original placeholder. Both must be matched up.
     #[test]
-    fn emit_dynamic_path_replace_matches_template_placeholder() {
+    fn path_params_are_matched_to_camel_case_and_hyphenated_placeholders() {
         use crate::parser::PathParam;
         let mut spec = flow_about_spec();
         let tag = TagGroup {
@@ -354,22 +351,12 @@ mod tests {
             .unwrap()
             .1;
 
-        // Every .replace("{X}", ...) call must target a placeholder that
-        // actually exists in the path template written on the previous line.
-        for method_body in body.split("pub async fn").skip(1) {
-            let path_line = method_body
-                .lines()
-                .find(|l| l.contains("let path ="))
-                .unwrap_or_else(|| panic!("no path binding: {method_body}"));
-            for rep_line in method_body.lines().filter(|l| l.contains(".replace(\"{")) {
-                let start = rep_line.find("\"{").unwrap() + 1;
-                let end = start + rep_line[start..].find('}').unwrap() + 1;
-                let placeholder = &rep_line[start..end];
-                assert!(
-                    path_line.contains(placeholder),
-                    "generated dynamic body has .replace({placeholder}) but path line does not contain that placeholder.\n path_line: {path_line}\n  rep_line: {rep_line}",
-                );
-            }
+        let body: String = body.split_whitespace().collect();
+        for call in [
+            r#"format!("/provenance-events/latest/{}",crate::url::encode_path_segment(component_id)"#,
+            r#""/flowfile-queues/{}/drop-requests/{}",crate::url::encode_path_segment(id),crate::url::encode_path_segment(drop_request_id)"#,
+        ] {
+            assert!(body.contains(call), "missing {call} in:\n{body}");
         }
     }
 }

@@ -342,8 +342,8 @@ fn check_endpoints(
             });
         }
         let (from, to) = (
-            response_return_type(latest, "crate"),
-            response_return_type(new, "crate"),
+            response_return_type(latest, "types", false),
+            response_return_type(new, "types", false),
         );
         if from != to {
             out.push(NonAdditiveChange::ResponseTypeChanged {

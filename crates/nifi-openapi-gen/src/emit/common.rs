@@ -2,55 +2,25 @@ use crate::content_type::ResponseBodyKind;
 use crate::parser::{Endpoint, FieldType};
 use crate::util::wire_to_pascal;
 
-/// Rust return type for an endpoint, based on its `response_kind`.
+/// Rust type that a generated method returns on success.
 ///
-/// The `types_prefix` controls where referenced JSON types live:
-///
-/// - For per-version inherent impls, pass `"crate"` so references resolve to
-///   `crate::types::{Name}`.
-/// - For per-version emit that references types under a different crate
-///   path (e.g. `crate::v2_8_0`), pass that prefix so references expand to
-///   `crate::v2_8_0::types::{Name}`.
-/// - For dynamic emit that already lives in a module whose `use super::types;`
-///   brings the local types into scope, pass `""` so references expand to
-///   `types::{Name}`.
-///
-/// Non-JSON responses map to primitive Rust types with no prefix:
-/// `Text`/`Xml` → `String`, `OctetStream`/`Wildcard` → `Vec<u8>`, `Empty` → `()`.
-pub(crate) fn response_return_type(ep: &Endpoint, types_prefix: &str) -> String {
-    // Helper: build the prefix for a JSON type reference. We keep the legacy
-    // behavior (response_inner/response_type) so Entity-unwrapping downstream
-    // continues to work unchanged.
-    let json_ref = |name: &str| -> String {
-        if types_prefix.is_empty() {
-            format!("types::{name}")
-        } else {
-            format!("{types_prefix}::types::{name}")
-        }
-    };
+/// `types_path` is the module of the DTOs, for example `crate::types`. `stream`
+/// selects the streaming variant, which only exists for binary responses. JSON
+/// with an inline schema has no named type and becomes `serde_json::Value`.
+pub(crate) fn response_return_type(ep: &Endpoint, types_path: &str, stream: bool) -> String {
     match &ep.response_kind {
         ResponseBodyKind::Json { .. } => {
-            if let Some(inner) = &ep.response_inner {
-                json_ref(inner)
-            } else if let Some(ty) = &ep.response_type {
-                json_ref(ty)
-            } else {
-                "serde_json::Value".into()
+            match ep.response_inner.as_ref().or(ep.response_type.as_ref()) {
+                Some(name) => format!("{types_path}::{name}"),
+                None => "serde_json::Value".into(),
             }
         }
         ResponseBodyKind::Text | ResponseBodyKind::Xml => "String".into(),
+        ResponseBodyKind::OctetStream | ResponseBodyKind::Wildcard if stream => {
+            "crate::BytesStream".into()
+        }
         ResponseBodyKind::OctetStream | ResponseBodyKind::Wildcard => "Vec<u8>".into(),
         ResponseBodyKind::Empty => "()".into(),
-    }
-}
-
-/// Streaming-variant return type. Only valid for endpoints where
-/// `response_kind` is `OctetStream` or `Wildcard`.
-pub(crate) fn response_stream_return_type(types_prefix: &str) -> String {
-    if types_prefix.is_empty() {
-        "crate::BytesStream".into()
-    } else {
-        format!("{types_prefix}::BytesStream")
     }
 }
 
