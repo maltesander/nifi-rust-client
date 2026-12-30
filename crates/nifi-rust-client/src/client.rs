@@ -6,7 +6,7 @@ use reqwest::multipart::{Form, Part};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use snafu::ResultExt as _;
-use tokio::sync::{OnceCell, RwLock};
+use tokio::sync::RwLock;
 use url::Url;
 
 use crate::NifiError;
@@ -42,7 +42,7 @@ pub struct NifiClient {
     request_id_header: Option<String>,
     has_client_identity: bool,
     auth_lock: Arc<tokio::sync::Mutex<Option<FailedLogin>>>,
-    server_version: Arc<OnceCell<semver::Version>>,
+    server_version: Arc<crate::version::ServerVersion>,
 }
 
 impl Clone for NifiClient {
@@ -98,11 +98,11 @@ impl NifiClient {
             request_id_header,
             has_client_identity,
             auth_lock: Arc::new(tokio::sync::Mutex::new(None)),
-            server_version: Arc::new(OnceCell::new()),
+            server_version: Arc::default(),
         }
     }
 
-    pub(crate) fn server_version_cell(&self) -> &OnceCell<semver::Version> {
+    pub(crate) fn server_version_cache(&self) -> &crate::version::ServerVersion {
         &self.server_version
     }
 

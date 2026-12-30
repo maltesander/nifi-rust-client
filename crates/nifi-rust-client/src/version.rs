@@ -1,10 +1,14 @@
 //! The version of the server and the checks for API that not every version has.
 
+use std::sync::OnceLock;
+
 use semver::Version;
 use serde::Deserialize;
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use crate::error::{
-    InvalidServerVersionSnafu, UnsupportedEndpointSnafu, UnsupportedQueryParamSnafu,
+    AuthSnafu, InvalidServerVersionSnafu, UnsupportedEndpointSnafu, UnsupportedQueryParamSnafu,
 };
 use crate::{NifiClient, NifiError};
 
@@ -60,6 +64,20 @@ fn parse_version(text: &str) -> Option<Version> {
     Some(Version::new(major, minor, patch))
 }
 
+/// The version of the server, once it is known.
+#[derive(Default)]
+pub(crate) struct ServerVersion {
+    version: OnceLock<Version>,
+    /// Held while the version is read, so that concurrent calls read it once.
+    last_failure: Mutex<Option<FailedRead>>,
+}
+
+struct FailedRead {
+    at: Instant,
+    /// Message of the error if the login was rejected.
+    rejected_login: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct AboutResponse {
     about: About,
@@ -108,25 +126,64 @@ impl NifiClient {
     /// before they send the request. If the server is newer than every version
     /// this client knows, a warning is logged and the calls are made as usual.
     pub async fn server_version(&self) -> Result<Version, NifiError> {
-        self.server_version_cell()
-            .get_or_try_init(|| async {
-                let response: AboutResponse = self.get("/flow/about", &[]).await?;
-                let text = response.about.version;
-                let Some(version) = parse_version(&text) else {
-                    return InvalidServerVersionSnafu { version: text }.fail();
-                };
-                if (version.major, version.minor) > NEWEST_KNOWN {
-                    let (major, minor) = NEWEST_KNOWN;
-                    tracing::warn!(
-                        server_version = %version,
-                        "NiFi is newer than {major}.{minor}, the newest version this client \
-                         knows. Changed or removed API can cause errors."
-                    );
+        let cache = self.server_version_cache();
+        if let Some(version) = cache.version.get() {
+            return Ok(version.clone());
+        }
+        let started = Instant::now();
+        let mut last_failure = cache.last_failure.lock().await;
+        if let Some(version) = cache.version.get() {
+            return Ok(version.clone());
+        }
+        match &*last_failure {
+            // Someone else asked and failed while this call waited for the lock.
+            Some(failure) if failure.at > started => {
+                // Repeating a wrong password for every call could lock the account.
+                if let Some(message) = &failure.rejected_login {
+                    let message = message.clone();
+                    return AuthSnafu { message }.fail();
                 }
-                Ok(version)
-            })
-            .await
-            .cloned()
+                // Ask without the lock. Otherwise the calls would fail one after
+                // the other, and the last one would wait for all timeouts.
+                drop(last_failure);
+                self.read_server_version().await
+            }
+            _ => {
+                let result = self.read_server_version().await;
+                if let Err(error) = &result {
+                    *last_failure = Some(FailedRead {
+                        at: Instant::now(),
+                        rejected_login: match error {
+                            NifiError::Auth { message } => Some(message.clone()),
+                            _ => None,
+                        },
+                    });
+                }
+                result
+            }
+        }
+    }
+
+    async fn read_server_version(&self) -> Result<Version, NifiError> {
+        let response: AboutResponse = self.get("/flow/about", &[]).await?;
+        let text = response.about.version;
+        let Some(version) = parse_version(&text) else {
+            return InvalidServerVersionSnafu { version: text }.fail();
+        };
+        let is_first = self
+            .server_version_cache()
+            .version
+            .set(version.clone())
+            .is_ok();
+        if is_first && (version.major, version.minor) > NEWEST_KNOWN {
+            let (major, minor) = NEWEST_KNOWN;
+            tracing::warn!(
+                server_version = %version,
+                "NiFi is newer than {major}.{minor}, the newest version this client knows. \
+                 Changed or removed API can cause errors."
+            );
+        }
+        Ok(version)
     }
 
     /// The ID of the first cluster node with status `CONNECTED`, in the order NiFi

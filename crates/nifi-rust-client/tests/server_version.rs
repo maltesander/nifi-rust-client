@@ -3,7 +3,10 @@
 
 mod common;
 
-use nifi_rust_client::{NifiClient, NifiError};
+use std::time::Duration;
+
+use nifi_rust_client::config::auth::PasswordAuth;
+use nifi_rust_client::{NifiClient, NifiClientBuilder, NifiError, Version};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -128,4 +131,55 @@ async fn cluster_node_id_returns_errors() {
         client.cluster_node_id().await,
         Err(NifiError::Forbidden { .. })
     ));
+}
+
+/// A rejected password must not be sent again for every waiting call, which could
+/// lock the account.
+#[tokio::test]
+async fn concurrent_calls_send_a_wrong_password_once() {
+    let server = MockServer::start().await;
+    let expired = ResponseTemplate::new(401).set_delay(Duration::from_millis(50));
+    mount(&server, "/flow/about", expired).await;
+    Mock::given(path("/nifi-api/access/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("wrong password"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = NifiClientBuilder::new(&server.uri())
+        .unwrap()
+        .auth_provider(PasswordAuth::new("admin", "wrong"))
+        .build()
+        .unwrap();
+    client.set_token("expired".to_string()).await;
+
+    for result in ten_calls(&client).await {
+        assert!(matches!(result, Err(NifiError::Auth { .. })), "{result:?}");
+    }
+}
+
+#[tokio::test]
+async fn concurrent_calls_do_not_wait_for_each_failure() {
+    let server = MockServer::start().await;
+    let unavailable = ResponseTemplate::new(503).set_delay(Duration::from_millis(300));
+    mount(&server, "/flow/about", unavailable).await;
+    let client = common::client(&server);
+
+    let started = std::time::Instant::now();
+    assert!(ten_calls(&client).await.iter().all(Result::is_err));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+}
+
+async fn ten_calls(client: &NifiClient) -> Vec<Result<Version, NifiError>> {
+    let calls: Vec<_> = (0..10)
+        .map(|_| {
+            let client = client.clone();
+            tokio::spawn(async move { client.server_version().await })
+        })
+        .collect();
+    let mut results = Vec::new();
+    for call in calls {
+        results.push(call.await.unwrap());
+    }
+    results
 }
