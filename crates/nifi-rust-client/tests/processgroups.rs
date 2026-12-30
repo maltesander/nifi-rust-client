@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use nifi_rust_client::types::ParameterContextHandlingStrategy;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -34,10 +35,7 @@ async fn create_process_group_sends_parameter_context_handling_strategy() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ProcessGroupEntity::default();
     let result = client
         .processgroups()
@@ -53,17 +51,14 @@ async fn create_process_group_sends_parameter_context_handling_strategy() {
 #[tokio::test]
 async fn create_process_group_omits_query_when_strategy_is_none() {
     let mock_server = MockServer::start().await;
-    // No query_param matcher — wiremock will reject if the param is present
+    // No query_param matcher, wiremock will reject if the param is present
     Mock::given(method("POST"))
         .and(path("/nifi-api/process-groups/parent-id/process-groups"))
         .respond_with(ResponseTemplate::new(201).set_body_json(pg_entity()))
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ProcessGroupEntity::default();
     let result = client
         .processgroups()
@@ -84,10 +79,7 @@ async fn create_process_group_returns_entity() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ProcessGroupEntity::default();
     let entity = client
         .processgroups()
@@ -109,10 +101,7 @@ async fn remove_process_group_sends_version_query_param() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .processgroups()
         .remove_process_group("pg-id", Some("7"), None, None)
@@ -132,10 +121,7 @@ async fn remove_process_group_sends_all_query_params() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .processgroups()
         .remove_process_group("pg-id", Some("3"), Some("my-client"), Some(true))
@@ -157,10 +143,7 @@ async fn create_processor_returns_entity() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ProcessorEntity::default();
     let entity = client
         .processgroups()
@@ -182,10 +165,7 @@ async fn get_processors_sends_include_descendant_groups_when_true() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .processgroups()
         .get_processors("pg-id", Some(true))
@@ -203,10 +183,7 @@ async fn get_processors_sends_include_descendant_groups_when_false() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .processgroups()
         .get_processors("pg-id", Some(false))
@@ -226,10 +203,7 @@ async fn delete_processor_sends_version_query_param() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .processors()
         .delete_processor("proc-id", Some("5"), None, None)

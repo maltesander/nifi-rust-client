@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -17,10 +18,7 @@ async fn create_user_returns_id_and_identity() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::UserEntity::default();
     let user = client.tenants().create_user(&body).await.unwrap();
 
@@ -45,10 +43,7 @@ async fn get_user_returns_identity() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let user = client.tenants().get_user("user-abc").await.unwrap();
 
     assert_eq!(
@@ -71,10 +66,7 @@ async fn get_user_group_returns_identity() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let group = client.tenants().get_user_group("group-xyz").await.unwrap();
 
     assert_eq!(

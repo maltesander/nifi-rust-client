@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -19,10 +20,7 @@ async fn get_counters_returns_aggregate_snapshot() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let counters = client.counters().get_counters(None, None).await.unwrap();
 
     assert!(counters.aggregate_snapshot.is_some());

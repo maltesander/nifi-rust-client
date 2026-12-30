@@ -1,6 +1,8 @@
 // ---------------------------------------------------------------------------
 // Static-mode pagination tests
 // ---------------------------------------------------------------------------
+mod common;
+
 #[cfg(not(feature = "dynamic"))]
 mod static_tests {
     use nifi_rust_client::NifiClientBuilder;
@@ -152,7 +154,7 @@ mod static_tests {
 // ---------------------------------------------------------------------------
 #[cfg(feature = "dynamic")]
 mod dynamic_tests {
-    use nifi_rust_client::NifiClientBuilder;
+    use super::common;
     use nifi_rust_client::NifiError;
     use nifi_rust_client::pagination::{HistoryFilter, flow_history_dynamic};
     use wiremock::matchers::{method, path, query_param};
@@ -172,10 +174,7 @@ mod dynamic_tests {
             .mount(mock)
             .await;
 
-        let client = NifiClientBuilder::new(&mock.uri())
-            .unwrap()
-            .build()
-            .unwrap();
+        let client = common::client(mock);
         nifi_rust_client::dynamic::DynamicClient::from_client(client)
             .await
             .unwrap()

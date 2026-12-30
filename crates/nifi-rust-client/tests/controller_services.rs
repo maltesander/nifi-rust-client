@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -22,10 +23,7 @@ async fn get_controller_service_returns_name_and_type() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let svc = client
         .controller_services()
         .get_controller_service("svc-id", None)
@@ -57,10 +55,7 @@ async fn update_run_status_sends_request_to_correct_path() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ControllerServiceRunStatusEntity::default();
     let result = client
         .controller_services()
@@ -89,10 +84,7 @@ async fn clear_controller_service_bulletins_returns_cleared_count() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ClearBulletinsRequestEntity::default();
     let result = client
         .controller_services()

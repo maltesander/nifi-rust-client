@@ -1,7 +1,8 @@
 #![cfg(feature = "dynamic")]
 #![allow(clippy::unwrap_used)] // integration-test setup helpers are not #[test] fns
 
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use nifi_rust_client::dynamic::DynamicClient;
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param};
@@ -15,10 +16,7 @@ async fn dynamic_client_on(mock: &MockServer, version: &str) -> DynamicClient {
         })))
         .mount(mock)
         .await;
-    let client = NifiClientBuilder::new(&mock.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(mock);
     DynamicClient::from_client(client).await.unwrap()
 }
 

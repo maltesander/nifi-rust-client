@@ -1,17 +1,15 @@
 #![cfg(not(feature = "dynamic"))]
 //! Path parameters must not be able to change which endpoint is called.
 
-use nifi_rust_client::{NifiClientBuilder, NifiError};
+mod common;
+
+use nifi_rust_client::NifiError;
 use wiremock::MockServer;
 
 #[tokio::test]
 async fn dot_segments_are_rejected_without_a_request() {
     let server = MockServer::start().await;
-    let client = NifiClientBuilder::new(&server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&server).await;
 
     for id in ["..", "."] {
         let err = client.processors().get_processor(id).await.unwrap_err();

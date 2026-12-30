@@ -1,4 +1,4 @@
-//! Phase 4a smoke tests for the parallel canonical dynamic client.
+//! Smoke tests for the dynamic client.
 //!
 //! Reaches `DynamicClient` via the `#[doc(hidden)]` `dynamic` module.
 //! Verifies end-to-end: build → link → call → response decode.
@@ -109,7 +109,7 @@ async fn dynamic_unsupported_endpoint_error() {
     client.detect_version().await.expect("detect");
 
     // Use the public supports() helper rather than calling the method
-    // directly — calling it would require enumerating every possible target
+    // directly, because calling it would require enumerating every possible target
     // endpoint signature. supports() exercises the same lookup path.
     assert!(
         !client.supports(target),

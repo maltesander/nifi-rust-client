@@ -3,7 +3,7 @@
 //! (`export_process_group`, `upload_process_group`, `replace_process_group`)
 //! against a live NiFi instance.
 //!
-//! Each test is `#[ignore]`d — run with `./tests/run.sh` which sets up a
+//! Each test is `#[ignore]`d. Run with `./tests/run.sh` which sets up a
 //! NiFi container and invokes `cargo test -- --ignored`.
 
 mod helpers;
@@ -88,7 +88,7 @@ async fn empty_all_queues(client: &nifi_rust_client::dynamic::DynamicClient, pg_
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
 
-    // Best-effort cleanup of the request tracker — a failure here is not
+    // Best-effort cleanup of the request tracker, a failure here is not
     // fatal for the test and does not leave the PG undeletable.
     let _ = client
         .processgroups()
@@ -131,8 +131,8 @@ async fn flow_import_then_replace_round_trip() {
         .expect("export_process_group failed");
     let snapshot_bytes = serde_json::to_vec(&snapshot).expect("snapshot not serializable");
 
-    // 2. Upload as a new child PG. Exercises the multipart emitter fix
-    //    from Task 5 — file-only uploads return 400.
+    // 2. Upload as a new child PG. The form fields are required, because
+    //    file-only uploads return 400.
     let entity = client
         .processgroups()
         .upload_process_group(
@@ -205,7 +205,7 @@ async fn flow_import_then_replace_round_trip() {
         .await
         .expect("bulk start failed");
 
-    // 5. Cleanup — NiFi refuses to delete a PG with running components OR
+    // 5. Cleanup: NiFi refuses to delete a PG with running components OR
     //    non-empty queues. The start above kicked off the imported
     //    processors which produced flowfiles; stop them and drain the
     //    connections before deletion. Without the drain, NiFi 2.6.0
@@ -227,7 +227,7 @@ async fn flow_import_then_replace_round_trip() {
     delete_temp_pg(&client, &child_id, final_rev).await;
 }
 
-/// Proves the upload is rejected without `groupName` — regression test
+/// Proves the upload is rejected without `groupName`, regression test
 /// that the Task 5 multipart fields remain required by NiFi.
 #[tokio::test]
 #[ignore = "requires a running NiFi instance (use tests/run.sh)"]

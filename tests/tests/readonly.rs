@@ -1,6 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
 /// Smoke tests for read-only API groups.
-/// Each test just calls the endpoint and asserts it returns Ok —
+/// Each test just calls the endpoint and asserts it returns Ok,
 /// no mutations, no setup required beyond a running NiFi instance.
 mod helpers;
 
@@ -69,7 +69,7 @@ async fn authentication_configuration_returns_ok() {
         .expect("failed to get authentication configuration");
 }
 
-// ── flow — basic info ────────────────────────────────────────────────────────
+// ── flow: basic info ────────────────────────────────────────────────────────
 
 #[tokio::test]
 #[ignore = "requires a running NiFi instance (use tests/run.sh)"]
@@ -152,7 +152,7 @@ async fn generate_client_id_returns_ok() {
         .expect("failed to generate client id");
 }
 
-// ── flow — component types ───────────────────────────────────────────────────
+// ── flow: component types ───────────────────────────────────────────────────
 
 #[tokio::test]
 #[ignore = "requires a running NiFi instance (use tests/run.sh)"]
@@ -233,7 +233,7 @@ async fn content_viewers_returns_ok() {
         .expect("failed to get content viewers");
 }
 
-// ── flow — process group and search ─────────────────────────────────────────
+// ── flow: process group and search ─────────────────────────────────────────
 
 #[tokio::test]
 #[ignore = "requires a running NiFi instance (use tests/run.sh)"]
@@ -261,7 +261,7 @@ async fn search_flow_returns_ok() {
         .expect("failed to search flow");
 }
 
-// ── system diagnostics — jmx metrics ────────────────────────────────────────
+// ── system diagnostics: jmx metrics ────────────────────────────────────────
 
 #[tokio::test]
 #[ignore = "requires a running NiFi instance (use tests/run.sh)"]

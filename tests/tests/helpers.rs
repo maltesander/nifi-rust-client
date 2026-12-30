@@ -56,7 +56,7 @@ pub async fn logged_in_client() -> NifiClient {
             if client.flow().get_about_info().await.is_ok() {
                 return client;
             }
-            // Token expired — fall through to re-login below.
+            // Token expired, fall through to re-login below.
         }
     }
 
@@ -197,7 +197,7 @@ pub async fn dynamic_logged_in_client() -> nifi_rust_client::dynamic::DynamicCli
             {
                 return client;
             }
-            // Token expired — fall through to re-login below.
+            // Token expired, fall through to re-login below.
         }
     }
 
@@ -593,21 +593,14 @@ pub async fn get_test_provenance_event(
             .expect("failed to submit provenance query");
         let query_id = submitted.id.clone().expect("provenance query has no id");
 
-        // Poll until finished.
-        let provenance = loop {
-            let p = client
-                .provenance()
-                .get_provenance(&query_id, None, None, Some(false))
-                .await
-                .expect("failed to poll provenance query");
-            if p.finished.unwrap_or(false) || p.percent_completed.unwrap_or(0) >= 100 {
-                break p;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        };
-
-        // Clean up the query.
-        let _ = client.provenance().delete_provenance(&query_id, None).await;
+        // Waits until the query is finished, then deletes it.
+        let provenance = nifi_rust_client::wait::provenance_query_dynamic(
+            client,
+            &query_id,
+            nifi_rust_client::wait::WaitConfig::default(),
+        )
+        .await
+        .expect("provenance query did not finish");
 
         if let Some(event) = provenance
             .results
@@ -628,5 +621,5 @@ pub async fn get_test_provenance_event(
         }
     }
 
-    panic!("no provenance events found after 10 attempts — is the test flow running?");
+    panic!("no provenance events found after 10 attempts, is the test flow running?");
 }

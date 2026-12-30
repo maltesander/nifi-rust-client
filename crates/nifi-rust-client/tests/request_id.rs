@@ -1,22 +1,10 @@
 #![cfg(not(feature = "dynamic"))]
 
+mod common;
+
 use nifi_rust_client::NifiClientBuilder;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
-
-fn about_json() -> serde_json::Value {
-    serde_json::json!({
-        "about": {
-            "title": "NiFi",
-            "version": "2.8.0",
-            "uri": "https://localhost:8443/nifi-api",
-            "contentViewerUrl": "../nifi-content-viewer/",
-            "timezone": "UTC",
-            "buildTag": "nifi-2.8.0",
-            "buildTimestamp": "2024-01-01T00:00:00Z"
-        }
-    })
-}
 
 fn uuid_v4_regex() -> regex::Regex {
     regex::Regex::new(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
@@ -29,7 +17,7 @@ async fn header_present_when_configured() {
 
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(about_json()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(common::about_json()))
         .expect(1)
         .mount(&mock_server)
         .await;
@@ -61,16 +49,12 @@ async fn header_absent_when_not_configured() {
 
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(about_json()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(common::about_json()))
         .expect(1)
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
     client.flow().get_about_info().await.unwrap();
 
     let received = mock_server.received_requests().await.unwrap();
@@ -91,7 +75,7 @@ async fn fresh_id_per_request() {
 
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(about_json()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(common::about_json()))
         .expect(2)
         .mount(&mock_server)
         .await;
@@ -118,7 +102,7 @@ async fn custom_header_name() {
 
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(about_json()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(common::about_json()))
         .expect(1)
         .mount(&mock_server)
         .await;

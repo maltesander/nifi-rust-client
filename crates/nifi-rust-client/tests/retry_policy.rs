@@ -1,5 +1,7 @@
 #![cfg(not(feature = "dynamic"))]
 
+mod common;
+
 use std::time::Duration;
 
 use nifi_rust_client::config::auth::PasswordAuth;
@@ -7,20 +9,6 @@ use nifi_rust_client::config::retry::RetryPolicy;
 use nifi_rust_client::{NifiClientBuilder, NifiError};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-fn about_json() -> serde_json::Value {
-    serde_json::json!({
-        "about": {
-            "title": "NiFi",
-            "version": "2.8.0",
-            "uri": "https://localhost:8443/nifi-api",
-            "contentViewerUrl": "../nifi-content-viewer/",
-            "timezone": "UTC",
-            "buildTag": "nifi-2.8.0",
-            "buildTimestamp": "2024-01-01T00:00:00Z"
-        }
-    })
-}
 
 fn fast_policy() -> RetryPolicy {
     RetryPolicy {
@@ -47,7 +35,7 @@ async fn retries_on_503_then_succeeds() {
 
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(about_json()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(common::about_json()))
         .expect(1)
         .mount(&mock_server)
         .await;
@@ -103,10 +91,7 @@ async fn no_retry_without_policy() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
 
     let err = client.flow().get_about_info().await.unwrap_err();
     assert!(
@@ -178,7 +163,7 @@ async fn retry_composes_with_auth_refresh() {
     // Call 3 (auth retry of call 2): 200
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(about_json()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(common::about_json()))
         .expect(1)
         .mount(&mock_server)
         .await;
@@ -325,7 +310,7 @@ async fn login_outage_during_refresh_is_retried() {
         .await;
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(about_json()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(common::about_json()))
         .mount(&server)
         .await;
     Mock::given(method("POST"))

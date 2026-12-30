@@ -1,6 +1,7 @@
 #![cfg(feature = "dynamic")]
 
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use nifi_rust_client::dynamic::types::{FlowMetricsReportingStrategy, IncludedRegistries};
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -19,10 +20,7 @@ async fn dynamic_client_on(
         .mount(mock)
         .await;
 
-    let client = NifiClientBuilder::new(&mock.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(mock);
     nifi_rust_client::dynamic::DynamicClient::from_client(client)
         .await
         .unwrap()
@@ -48,10 +46,7 @@ async fn dynamic_about_returns_fields() {
         .mount(&mock)
         .await;
 
-    let client = NifiClientBuilder::new(&mock.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock);
     let dynamic = nifi_rust_client::dynamic::DynamicClient::from_client(client)
         .await
         .unwrap();
@@ -119,10 +114,7 @@ async fn dynamic_patch_version_detection() {
         .mount(&mock)
         .await;
 
-    let client = NifiClientBuilder::new(&mock.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock);
     let dynamic = nifi_rust_client::dynamic::DynamicClient::from_client(client)
         .await
         .unwrap();
@@ -142,10 +134,7 @@ async fn dynamic_patch_version_detection() {
 
 #[tokio::test]
 async fn dynamic_flow_metrics_v2_6_0_errors_on_extra_param() {
-    // Phase 4b canonical superset semantics: setting a query param not
-    // supported by the detected version errors with UnsupportedQueryParam
-    // (design §7.3: silent-when-None, error-when-set). The legacy dispatch
-    // silently dropped the value — that behaviour is gone.
+    // A query param the detected version does not have is an error once it is set.
     let mock = MockServer::start().await;
     let dynamic = dynamic_client_on(&mock, "2.6.0").await;
     let err = dynamic
@@ -248,11 +237,6 @@ async fn dynamic_universal_fields_not_optional() {
     assert!(dto.comments.is_none());
 }
 
-// Test `dynamic_missing_required_field_error` removed in Phase 4b: the canonical
-// superset dynamic path has no client-side narrowing TryFrom conversion, so
-// missing body fields do not produce MissingRequiredField. The variant was
-// deleted alongside the legacy conversions emitter.
-
 /// Mount the about + cluster discovery mocks so that DynamicClient resolves
 /// `cluster_node_id()` to `Some("node-abc")`. Used by tests that need to
 /// exercise the auto-injection code path.
@@ -289,10 +273,7 @@ async fn clustered_dynamic_client_on(
         .mount(mock)
         .await;
 
-    let client = NifiClientBuilder::new(&mock.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(mock);
     let dynamic = nifi_rust_client::dynamic::DynamicClient::from_client(client)
         .await
         .unwrap();

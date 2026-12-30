@@ -41,7 +41,7 @@ fn activate_controller_services_state_round_trips() {
 
 #[test]
 fn dto_field_remains_option_string_so_unknown_values_deserialize() {
-    // The DTO field stays Option<String> — proven by deserializing
+    // The DTO field stays Option<String>, proven by deserializing
     // with a future server-only string the helper enum doesn't know about.
     let json = serde_json::json!({
         "id": "pg-1",
@@ -50,7 +50,7 @@ fn dto_field_remains_option_string_so_unknown_values_deserialize() {
     let entity: ScheduleComponentsEntity =
         serde_json::from_value(json).expect("deserialization failed");
     assert_eq!(entity.state.as_deref(), Some("QUARANTINED"));
-    // The helper returns None on unknown — caller decides whether to surface
+    // The helper returns None on unknown values, the caller decides whether to surface
     // the raw string or treat as an error.
     assert_eq!(
         entity

@@ -1,27 +1,13 @@
 #![cfg(not(feature = "dynamic"))]
 
+mod common;
+
 use futures_util::StreamExt;
-use nifi_rust_client::NifiClientBuilder;
-use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn about_json() -> serde_json::Value {
-    json!({
-        "about": {
-            "title": "NiFi",
-            "version": "2.9.0",
-            "uri": "https://localhost:8443/nifi-api",
-            "contentViewerUrl": "../nifi-content-viewer/",
-            "timezone": "UTC",
-            "buildTag": "nifi-2.9.0",
-            "buildTimestamp": "2024-01-01T00:00:00Z"
-        }
-    })
-}
-
 #[tokio::test]
-async fn dropping_stream_mid_body_does_not_poison_client() {
+async fn client_is_usable_after_dropping_a_stream_mid_body() {
     let mock_server = MockServer::start().await;
 
     // Serve a 1 MiB body so chunked streaming is possible.
@@ -40,16 +26,12 @@ async fn dropping_stream_mid_body_does_not_poison_client() {
     // Follow-up request to verify the client still works.
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(about_json()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(common::about_json()))
         .expect(1)
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let mut stream = client
         .provenanceevents()
@@ -62,7 +44,7 @@ async fn dropping_stream_mid_body_does_not_poison_client() {
     assert!(first_chunk.is_some(), "expected at least one chunk");
     drop(stream);
 
-    // Follow-up request must succeed — mid-body cancel should not poison the connection pool.
+    // Follow-up request must succeed, the canceled download must not break the connection pool.
     let about = client.flow().get_about_info().await.unwrap();
     assert_eq!(about.version.as_deref(), Some("2.9.0"));
 }

@@ -88,7 +88,7 @@ async fn controller_service_state_dynamic_reaches_target() {
     let mock_server = MockServer::start().await;
     mount_about(&mock_server).await;
 
-    // First ENABLING, then ENABLED — helper must poll through the transient state.
+    // First ENABLING, then ENABLED. The helper must poll through the transient state.
     Mock::given(method("GET"))
         .and(path("/nifi-api/controller-services/cs-1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -143,7 +143,7 @@ async fn parameter_context_update_dynamic_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    // cleanup: true — DELETE fires exactly once after poll resolves.
+    // cleanup: true, so DELETE fires exactly once after poll resolves.
     Mock::given(method("DELETE"))
         .and(path(
             "/nifi-api/parameter-contexts/ctx-1/update-requests/req-1",

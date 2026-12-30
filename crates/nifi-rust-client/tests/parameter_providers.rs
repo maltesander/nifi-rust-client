@@ -1,8 +1,8 @@
 #![cfg(not(feature = "dynamic"))]
-// ParameterProviders API was added in NiFi 2.7.2 — this entire file is gated
-// so builds against nifi-2-6-0 stay green.
+// Added in NiFi 2.7.2.
 #![cfg(not(feature = "nifi-2-6-0"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use nifi_rust_client::NifiError;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -27,10 +27,7 @@ async fn get_parameter_provider_returns_id_and_name() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let pp = client
         .parameterproviders()
         .get_parameter_provider("pp-1")
@@ -60,10 +57,7 @@ async fn update_parameter_provider_sends_body_and_returns_entity() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ParameterProviderEntity::default();
     let updated = client
         .parameterproviders()
@@ -94,10 +88,7 @@ async fn remove_parameter_provider_returns_entity() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .parameterproviders()
         .remove_parameter_provider("pp-1", Some("1"), None, None)
@@ -122,10 +113,7 @@ async fn remove_parameter_provider_returns_409_when_conflict() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client
         .parameterproviders()
         .remove_parameter_provider("pp-1", Some("1"), None, None)
@@ -149,10 +137,7 @@ async fn get_parameter_provider_references_returns_entity() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .parameterproviders()
         .get_parameter_provider_references("pp-1")
@@ -186,10 +171,7 @@ async fn get_state_returns_component_state() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let state = client.parameterproviders().get_state("pp-1").await.unwrap();
 
     assert_eq!(state.component_id.as_deref(), Some("pp-1"));
@@ -214,10 +196,7 @@ async fn clear_state_returns_component_state() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ComponentStateEntity::default();
     let state = client
         .parameterproviders()
@@ -247,10 +226,7 @@ async fn get_property_descriptor_returns_display_name() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let descriptor = client
         .parameterproviders()
         .get_property_descriptor("pp-1", "Directory")
@@ -281,10 +257,7 @@ async fn analyze_configuration_returns_dto() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ConfigurationAnalysisEntity::default();
     let analysis = client
         .parameterproviders()
@@ -315,10 +288,7 @@ async fn submit_config_verification_request_returns_dto() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::VerifyConfigRequestEntity::default();
     let req = client
         .parameterproviders()
@@ -349,10 +319,7 @@ async fn get_verification_request_returns_dto() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let req = client
         .parameterproviders()
         .get_verification_request("pp-1", "vr-1")
@@ -383,10 +350,7 @@ async fn delete_verification_request_returns_dto() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let req = client
         .parameterproviders()
         .delete_verification_request("pp-1", "vr-1")
@@ -419,10 +383,7 @@ async fn fetch_parameters_returns_entity() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ParameterProviderParameterFetchEntity::default();
     let result = client
         .parameterproviders()
@@ -454,10 +415,7 @@ async fn submit_apply_parameters_returns_dto() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ParameterProviderParameterApplicationEntity::default();
     let req = client
         .parameterproviders()
@@ -490,10 +448,7 @@ async fn get_apply_parameters_request_returns_dto() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let req = client
         .parameterproviders()
         .get_parameter_provider_apply_parameters_request("pp-1", "apr-1")
@@ -524,10 +479,7 @@ async fn delete_apply_parameters_request_returns_dto() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let req = client
         .parameterproviders()
         .delete_apply_parameters_request("pp-1", "apr-1", None)
@@ -555,10 +507,7 @@ async fn clear_bulletins_returns_result_entity() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ClearBulletinsRequestEntity::default();
     let result = client
         .parameterproviders()
@@ -590,10 +539,7 @@ async fn create_parameter_provider_returns_entity() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ParameterProviderEntity::default();
     let created = client
         .controller()
@@ -625,10 +571,7 @@ async fn controller_clear_parameter_provider_bulletins_returns_result() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ClearBulletinsRequestEntity::default();
     let result = client
         .controller()
@@ -659,10 +602,7 @@ async fn flow_get_parameter_providers_returns_list() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client.flow().get_parameter_providers().await.unwrap();
 
     let providers = result.parameter_providers.unwrap_or_default();

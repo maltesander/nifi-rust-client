@@ -1,6 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
 /// Integration tests for process group and processor CRUD lifecycle.
-/// Requires a running NiFi instance — use tests/run.sh to start one.
+/// Requires a running NiFi instance, use tests/run.sh to start one.
 ///
 ///   NIFI_URL          (default: https://localhost:8443)
 ///   NIFI_USERNAME     (default: admin)
@@ -170,7 +170,7 @@ async fn processor_crud_lifecycle() {
         .and_then(|r| r.version)
         .expect("process group has no revision version");
 
-    // Create processor (GenerateFlowFile — always available in NiFi)
+    // Create processor (GenerateFlowFile is always available in NiFi)
     let proc_body = ProcessorEntity {
         component: Some(ProcessorDto {
             name: Some("test-generate-flowfile".to_string()),
@@ -217,7 +217,7 @@ async fn processor_crud_lifecycle() {
         Some("test-generate-flowfile")
     );
 
-    // List with includeDescendantGroups=true — processor should appear under root
+    // List with includeDescendantGroups=true, the processor should appear under root
     let all_processors = client
         .processgroups()
         .get_processors(root_id, Some(true))
@@ -403,7 +403,7 @@ async fn processor_run_status_lifecycle() {
 #[ignore = "requires a running NiFi instance (use tests/run.sh)"]
 async fn processor_terminate_clears_threads() {
     // terminate_processor (DELETE /processors/{id}/threads) clears any residual threads
-    // on a stopped processor — it is most useful for processors stuck in STOPPING state,
+    // on a stopped processor. It is most useful for processors stuck in STOPPING state,
     // but also succeeds on a freshly-stopped processor with no active threads.
     let client = logged_in_client().await;
 

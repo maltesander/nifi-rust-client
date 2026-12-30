@@ -13,7 +13,7 @@
 //!    detected 2.6.0 server.
 //!
 //! Both assertions verify the availability check fires before any HTTP
-//! request is made — the mock server is provisioned only with
+//! request is made. The mock server is provisioned only with
 //! `/flow/about` so a mistaken request would show up as a wiremock miss.
 
 #![cfg(feature = "dynamic")]
@@ -69,7 +69,7 @@ async fn setting_unsupported_query_param_returns_unsupported_query_param_error()
     let result = client
         .flow()
         .get_flow_metrics(
-            "prometheus", // producer path param — value irrelevant, no HTTP call made
+            "prometheus", // producer path param, value irrelevant, no HTTP call made
             None,         // included_registries
             None,         // sample_name
             None,         // sample_label_value

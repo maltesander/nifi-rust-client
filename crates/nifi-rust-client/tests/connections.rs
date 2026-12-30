@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use nifi_rust_client::NifiError;
 use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -25,10 +26,7 @@ async fn get_connection_returns_source_and_destination() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let conn = client
         .connections()
         .get_connection("conn-id")
@@ -70,10 +68,7 @@ async fn update_connection_sends_body_and_returns_entity() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ConnectionEntity {
         id: Some("conn-id".to_string()),
         ..Default::default()
@@ -105,10 +100,7 @@ async fn delete_connection_with_queued_data_returns_409() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client
         .connections()
         .delete_connection("conn-id", Some("1"), None, None)

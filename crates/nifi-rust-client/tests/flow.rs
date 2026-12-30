@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use nifi_rust_client::NifiError;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -24,10 +25,7 @@ async fn about_returns_version_and_title() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let about = client.flow().get_about_info().await.unwrap();
 
     assert_eq!(about.version.as_deref(), Some("2.8.0"));
@@ -49,10 +47,7 @@ async fn current_user_returns_identity_and_anonymous_flag() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let user = client.flow().get_current_user().await.unwrap();
 
     assert_eq!(user.identity.as_deref(), Some("admin"));
@@ -83,10 +78,7 @@ async fn flow_status_returns_component_counts() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let status = client.flow().get_controller_status().await.unwrap();
 
     assert_eq!(status.active_thread_count, Some(2));
@@ -106,10 +98,7 @@ async fn logout_invalidates_token_on_success() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     client.set_token("some-jwt".to_string()).await;
     assert!(client.token().await.is_some());
 
@@ -128,10 +117,7 @@ async fn logout_clears_token_even_on_server_error() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     client.set_token("expired-jwt".to_string()).await;
 
     let err = client.logout().await.unwrap_err();
@@ -157,10 +143,7 @@ async fn get_flow_config_returns_supports_managed_authorizer() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let config = client.flow().get_flow_config().await.unwrap();
 
     assert_eq!(config.supports_managed_authorizer, Some(true));
@@ -184,10 +167,7 @@ async fn get_cluster_summary_returns_connected_node_count() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let summary = client.flow().get_cluster_summary().await.unwrap();
 
     assert_eq!(summary.clustered, Some(false));
@@ -222,10 +202,7 @@ async fn get_flow_returns_process_group_id() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let entity = client.flow().get_flow("root", None).await.unwrap();
 
     assert_eq!(
@@ -263,10 +240,7 @@ async fn search_flow_returns_processor_results() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let results = client
         .flow()
         .search_flow(Some("GenerateFlowFile"), None)
@@ -299,10 +273,7 @@ async fn clear_process_group_bulletins_returns_cleared_count() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ClearBulletinsForGroupRequestEntity::default();
     let result = client.flow().clear_bulletins("some-id", &body).await;
 
@@ -315,11 +286,7 @@ async fn clear_process_group_bulletins_returns_cleared_count() {
 
 // ── listen-ports ──────────────────────────────────────────────────────────────
 
-// Version-feature-gated test pattern — these tests exercise endpoints that
-// only exist in NiFi 2.7.2+. The `#[cfg]` guard ensures they are compiled
-// out when built against nifi-2-6-0 features, keeping cross-version builds
-// green. Use this pattern for any test that touches endpoints or fields
-// added in a specific version.
+// Added in NiFi 2.7.2.
 #[cfg(not(feature = "nifi-2-6-0"))]
 #[tokio::test]
 async fn get_listen_ports_returns_port_list() {
@@ -345,10 +312,7 @@ async fn get_listen_ports_returns_port_list() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client.flow().get_listen_ports().await.unwrap();
 
     let ports = result.listen_ports.unwrap_or_default();
@@ -380,10 +344,7 @@ async fn get_flow_registry_client_definition_returns_artifact_info() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .flow()
         .get_flow_registry_client_definition(

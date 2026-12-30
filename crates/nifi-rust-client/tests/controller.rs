@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -17,10 +18,7 @@ async fn get_controller_config_returns_max_timer_driven_thread_count() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let config = client.controller().get_controller_config().await.unwrap();
 
     assert_eq!(
@@ -44,10 +42,7 @@ async fn upload_nar_sends_octet_stream_content_type() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .controller()
         .upload_nar(Some("test.nar"), vec![1u8, 2, 3])
@@ -67,10 +62,7 @@ async fn upload_nar_sets_filename_header() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .controller()
         .upload_nar(Some("my-bundle.nar"), vec![0u8])
@@ -90,10 +82,7 @@ async fn upload_nar_without_filename_still_sends_data() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client.controller().upload_nar(None, vec![0xca, 0xfe]).await;
     assert!(result.is_ok(), "{:?}", result);
 }
@@ -117,10 +106,7 @@ async fn clear_flow_analysis_rule_bulletins_returns_cleared_count() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ClearBulletinsRequestEntity::default();
     let result = client
         .controller()
@@ -150,10 +136,7 @@ async fn clear_parameter_provider_bulletins_returns_cleared_count() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ClearBulletinsRequestEntity::default();
     let result = client
         .controller()
@@ -183,10 +166,7 @@ async fn clear_registry_client_bulletins_returns_cleared_count() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ClearBulletinsRequestEntity::default();
     let result = client
         .controller()

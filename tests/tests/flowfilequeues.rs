@@ -1,6 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-/// Integration tests for FlowFileQueues API — listing and drop requests.
-/// Requires a running NiFi instance — use tests/run.sh to start one.
+/// Integration tests for FlowFileQueues API: listing and drop requests.
+/// Requires a running NiFi instance, use tests/run.sh to start one.
 ///
 /// The test creates a GenerateFlowFile → LogAttribute flow, starts only the
 /// source processor so flowfiles accumulate in the queue, then exercises the
@@ -11,6 +11,7 @@ use nifi_rust_client::types::{
     ConnectableDto, ConnectableDtoType, ConnectionDto, ConnectionEntity, PositionDto,
     ProcessorConfigDto, ProcessorDto, ProcessorEntity,
 };
+use nifi_rust_client::wait::{self, WaitConfig};
 use std::time::Duration;
 
 #[tokio::test]
@@ -129,18 +130,17 @@ async fn flowfile_queue_listing_and_drop() {
         .expect("failed to create listing request");
     let listing_id = listing.id.clone().expect("listing request has no id");
 
-    // poll until finished
-    loop {
-        let l = client
-            .flowfilequeues()
-            .get_listing_request(&conn_id, &listing_id)
-            .await
-            .expect("failed to poll listing request");
-        if l.finished.unwrap_or(false) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
+    wait::flowfile_listing(
+        &client,
+        &conn_id,
+        &listing_id,
+        WaitConfig {
+            cleanup: false,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("listing request did not finish");
 
     // clean up the listing request
     client
@@ -149,7 +149,7 @@ async fn flowfile_queue_listing_and_drop() {
         .await
         .expect("failed to delete listing request");
 
-    // ── drop request — empties the queue ─────────────────────────────────────
+    // ── drop request: empties the queue ─────────────────────────────────────
     let drop_req = client
         .flowfilequeues()
         .create_drop_request(&conn_id)
@@ -157,18 +157,17 @@ async fn flowfile_queue_listing_and_drop() {
         .expect("failed to create drop request");
     let drop_id = drop_req.id.clone().expect("drop request has no id");
 
-    // poll until finished
-    loop {
-        let d = client
-            .flowfilequeues()
-            .get_drop_request(&conn_id, &drop_id)
-            .await
-            .expect("failed to poll drop request");
-        if d.finished.unwrap_or(false) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
+    wait::flowfile_drop(
+        &client,
+        &conn_id,
+        &drop_id,
+        WaitConfig {
+            cleanup: false,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("drop request did not finish");
 
     // clean up the drop request
     client

@@ -1,6 +1,7 @@
 #![cfg(not(feature = "dynamic"))]
 #![allow(clippy::panic)]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use nifi_rust_client::NifiError;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -77,10 +78,7 @@ async fn returns_json_message_on_401() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client.flow().get_about_info().await.unwrap_err();
     assert_api_error(&err, 401, "Authentication required");
 }
@@ -96,10 +94,7 @@ async fn returns_json_message_on_403() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client.flow().get_about_info().await.unwrap_err();
     assert_api_error(&err, 403, "Forbidden");
 }
@@ -116,10 +111,7 @@ async fn returns_json_message_on_404() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client.flow().get_about_info().await.unwrap_err();
     assert_api_error(&err, 404, "Resource not found");
 }
@@ -136,10 +128,7 @@ async fn returns_json_message_on_409() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client.flow().get_about_info().await.unwrap_err();
     assert_api_error(&err, 409, "Conflict: component is running");
 }
@@ -153,10 +142,7 @@ async fn falls_back_to_plain_text_body_on_error() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client.flow().get_about_info().await.unwrap_err();
     assert_api_error(&err, 503, "Service Unavailable");
 }
@@ -172,10 +158,7 @@ async fn caller_can_match_on_status_code() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client.flow().get_about_info().await.unwrap_err();
 
     assert!(matches!(err, NifiError::NotFound { .. }));
@@ -193,10 +176,7 @@ async fn returns_json_message_on_delete_403() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client.access().log_out().await.unwrap_err();
     assert_api_error(&err, 403, "Not logged in");
 }

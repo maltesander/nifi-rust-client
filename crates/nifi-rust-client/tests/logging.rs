@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::unwrap_in_result)]
 //! What the client writes to `tracing`.
 
+mod common;
+
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -81,10 +83,7 @@ async fn error_bodies_are_truncated_in_logs_only() {
     let (log, _guard) = Log::capture();
     let body = "x".repeat(10_000);
     let server = server(400, &body).await;
-    let client = NifiClientBuilder::new(&server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&server);
 
     let login = client.login("admin", "pw").await.unwrap_err();
     let request = client.flow().get_about_info().await.unwrap_err();
@@ -99,10 +98,7 @@ async fn error_bodies_are_truncated_in_logs_only() {
 async fn missing_token_is_warned_about() {
     let (log, _guard) = Log::capture();
     let server = server(401, "").await;
-    let client = NifiClientBuilder::new(&server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&server);
     let _ = client.flow().get_about_info().await;
     assert_eq!(log.lines("without a bearer token").len(), 1);
 }

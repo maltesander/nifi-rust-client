@@ -1,21 +1,9 @@
 #![cfg(not(feature = "dynamic"))]
+mod common;
+
 use nifi_rust_client::NifiClientBuilder;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-fn about_json() -> serde_json::Value {
-    serde_json::json!({
-        "about": {
-            "title": "NiFi",
-            "version": "2.8.0",
-            "uri": "https://localhost:8443/nifi-api",
-            "contentViewerUrl": "../nifi-content-viewer/",
-            "timezone": "UTC",
-            "buildTag": "nifi-2.8.0",
-            "buildTimestamp": "2024-01-01T00:00:00Z"
-        }
-    })
-}
 
 #[tokio::test]
 async fn proxied_entities_chain_header_sent_on_requests() {
@@ -24,7 +12,7 @@ async fn proxied_entities_chain_header_sent_on_requests() {
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
         .and(header("X-ProxiedEntitiesChain", "<alice><bob>"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(about_json()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(common::about_json()))
         .mount(&mock_server)
         .await;
 
@@ -50,14 +38,11 @@ async fn no_proxied_entities_header_by_default() {
 
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(about_json()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(common::about_json()))
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     client.set_token("some-jwt".to_string()).await;
 
     let result = client.flow().get_about_info().await;

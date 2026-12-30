@@ -1,5 +1,7 @@
 #![cfg(not(feature = "dynamic"))]
 
+mod common;
+
 use nifi_rust_client::config::auth::PasswordAuth;
 use nifi_rust_client::{NifiClientBuilder, NifiError};
 use wiremock::matchers::{method, path};
@@ -79,10 +81,7 @@ async fn no_retry_without_auth_provider() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
 
     client.set_token("expired-jwt".to_string()).await;
 
@@ -172,10 +171,7 @@ async fn login_still_works_with_explicit_credentials() {
         .await;
 
     // Builder with no credential provider.
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
 
     // Explicit login still works.
     client.login("admin", "password").await.unwrap();

@@ -1,6 +1,7 @@
 #![cfg(not(feature = "dynamic"))]
 
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -18,10 +19,7 @@ async fn flow_client_id_returns_text() {
         .mount(&server)
         .await;
 
-    let client = NifiClientBuilder::new(&server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&server);
 
     let id = client.flow().generate_client_id().await.unwrap();
     assert_eq!(id, "abc-123");
