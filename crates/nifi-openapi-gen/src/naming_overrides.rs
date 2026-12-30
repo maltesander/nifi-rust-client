@@ -25,33 +25,18 @@ use std::sync::LazyLock;
 /// Keyed by `(spec_version, raw_operationId)`, valued by the explicit
 /// `fn_name` to use for that operation. Consulted after suffix stripping
 /// but before collision and drift checks.
+///
+/// Example entry: `(("2.9.0", "updateRunStatus_9"), "update_run_status_for_foo")`
 pub static NAMING_OVERRIDES: LazyLock<HashMap<(&'static str, &'static str), &'static str>> =
-    LazyLock::new(|| {
-        let mut m: HashMap<(&'static str, &'static str), &'static str> = HashMap::new();
-        // Example (not active):
-        // m.insert(
-        //     ("2.9.0", "updateRunStatus_9"),
-        //     "update_run_status_for_new_endpoint",
-        // );
-        let _ = &mut m;
-        m
-    });
-
-/// Returns the override `fn_name` for `(version, operation_id)` if one is
-/// registered, otherwise `None`.
-pub fn override_for(version: &str, operation_id: &str) -> Option<&'static str> {
-    NAMING_OVERRIDES.get(&(version, operation_id)).copied()
-}
+    LazyLock::new(|| HashMap::from([]));
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn empty_table_returns_none() {
-        // The production table ships empty; this test guards against
-        // accidentally committing a real entry.
+    fn table_is_empty() {
+        // Guards against committing an entry by accident.
         assert_eq!(NAMING_OVERRIDES.len(), 0);
-        assert_eq!(override_for("2.9.0", "anything"), None);
     }
 }

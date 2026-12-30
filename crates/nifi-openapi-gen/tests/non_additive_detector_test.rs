@@ -539,9 +539,6 @@ fn canonicalize_or_panic_respects_overrides() {
 
 #[test]
 fn canonicalize_or_panic_populates_per_version_specs() {
-    use nifi_openapi_gen::canonical::{canonicalize_or_panic, project};
-    use nifi_openapi_gen::non_additive_overrides::NonAdditiveOverrides;
-
     let spec_a = make_spec_with_types(vec![make_type(
         "AboutDto",
         vec![make_field("title", FieldType::Str)],
@@ -560,23 +557,12 @@ fn canonicalize_or_panic_populates_per_version_specs() {
         &NonAdditiveOverrides::empty(),
     );
 
-    assert_eq!(canonical.per_version_specs.len(), 2);
-    assert!(project(&canonical, "2.6.0").is_some());
-    assert!(project(&canonical, "2.7.2").is_some());
-
-    // Per-version field counts confirm the stored specs are distinct, not shared.
-    assert_eq!(
-        project(&canonical, "2.6.0").unwrap().all_types[0]
-            .fields
-            .len(),
-        1
-    );
-    assert_eq!(
-        project(&canonical, "2.7.2").unwrap().all_types[0]
-            .fields
-            .len(),
-        2
-    );
+    let field_counts: Vec<(&str, usize)> = canonical
+        .specs_oldest_first()
+        .into_iter()
+        .map(|(version, spec)| (version, spec.all_types[0].fields.len()))
+        .collect();
+    assert_eq!(field_counts, [("2.6.0", 1), ("2.7.2", 2)]);
 }
 
 fn about_endpoint() -> Endpoint {

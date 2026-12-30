@@ -118,10 +118,7 @@ fn collision_message(
     out.push_str(&format!(
         "\nEach resource struct can only expose one `{fn_name}` method. Resolve \
          by adding an entry to crates/nifi-openapi-gen/src/naming_overrides.rs:\n\n\
-         \x20   m.insert(\n\
-         \x20       (\"{version}\", \"<raw_operationId>\"),\n\
-         \x20       \"<explicit_fn_name>\",\n\
-         \x20   );\n\n\
+         \x20   ((\"{version}\", \"<raw_operationId>\"), \"<explicit_fn_name>\"),\n\n\
          Pick a name that describes what the endpoint actually does. The \
          override is keyed by (version, operationId) so older versions keep \
          their existing names.\n"
@@ -195,7 +192,7 @@ fn drift_message(tag: &str, method: &str, path: &str, versions: &[DriftEntry]) -
     out.push_str(&format!(
         "\nDynamic mode requires one canonical name per endpoint. Either:\n\
          \x20 1. Pin the older name by overriding {latest_version}'s operationId:\n\
-         \x20      m.insert((\"{latest_version}\", \"{latest_op_id}\"), \"<older_fn_name>\");\n\
+         \x20      ((\"{latest_version}\", \"{latest_op_id}\"), \"<older_fn_name>\"),\n\
          \x20 2. Accept the rename: update the golden at \
          specs/{latest_version}/fn_names.txt and note the breaking change \
          in NIFI_API_CHANGES.md. Current new name: {latest_name}.\n"

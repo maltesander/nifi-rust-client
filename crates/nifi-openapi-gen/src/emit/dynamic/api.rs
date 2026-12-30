@@ -103,7 +103,6 @@ fn emit_tag_file(meta: &TagMeta<'_>, endpoints: &[&IndexedEndpoint<'_>]) -> Stri
             endpoint_versions: &ep.versions,
             query_param_versions: &ep.query_param_versions,
             endpoint_variant: endpoint_variant_name(&ep.key.method, &ep.key.path),
-            method_lit: ep.key.method.as_str(),
         };
         let mode = EmitMode::Dynamic(ctx);
         method::emit_method(ep.endpoint, &mode, &mut out);

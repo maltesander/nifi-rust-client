@@ -78,7 +78,6 @@ pub struct DynamicMethodCtx<'a> {
     pub endpoint_versions: &'a VersionSet,
     pub query_param_versions: &'a BTreeMap<String, VersionSet>,
     pub endpoint_variant: String,
-    pub method_lit: &'static str,
 }
 
 /// Selects whether the emitted method body targets a static
@@ -148,7 +147,7 @@ fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &m
             method_str(&ep.method),
             ep.path
         ));
-        emit_param_docs(out, ep, None);
+        emit_param_docs(out, ep);
         emit_error_and_permission_docs(out, ep);
     }
 
@@ -240,13 +239,12 @@ fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &m
     out.push_str("    }\n\n");
 }
 
-/// Appends `# Parameters` rustdoc section for path params (excluding `skip_param`),
-/// query params (with their descriptions), and body, if any have descriptions.
-fn emit_param_docs(out: &mut String, ep: &Endpoint, skip_param: Option<&str>) {
+/// Appends a `# Parameters` rustdoc section for the path params, query params and
+/// body that have a description.
+fn emit_param_docs(out: &mut String, ep: &Endpoint) {
     let path_docs: Vec<(&str, &str)> = ep
         .path_params
         .iter()
-        .filter(|p| skip_param.is_none_or(|s| p.name != s))
         .filter_map(|p| p.doc.as_deref().map(|d| (p.name.as_str(), d)))
         .collect();
     let query_docs: Vec<(&str, &str)> = ep
@@ -727,7 +725,7 @@ fn emit_method_body_dynamic(
     if has_query {
         out.push_str("        let mut query: Vec<(&str, String)> = Vec::new();\n");
         for qp in &ep.query_params {
-            emit_query_push_dynamic(out, ep, ctx, qp);
+            emit_query_push_dynamic(out, ctx, qp);
         }
     }
 
@@ -758,12 +756,7 @@ fn emit_headers_setup_dynamic(out: &mut String, ep: &Endpoint) -> String {
     header_arg
 }
 
-fn emit_query_push_dynamic(
-    out: &mut String,
-    _ep: &Endpoint,
-    ctx: &DynamicMethodCtx<'_>,
-    qp: &QueryParam,
-) {
+fn emit_query_push_dynamic(out: &mut String, ctx: &DynamicMethodCtx<'_>, qp: &QueryParam) {
     let qp_versions = ctx
         .query_param_versions
         .get(&qp.name)
@@ -952,7 +945,6 @@ mod emit_fix_inline_json_tests {
             endpoint_versions: &endpoint_versions,
             query_param_versions: &query_param_versions,
             endpoint_variant: "GetProcessor".to_string(),
-            method_lit: "GET",
         };
         let mut out = String::new();
         emit_method(&ep, &EmitMode::Dynamic(ctx), &mut out);
@@ -1011,7 +1003,6 @@ mod emit_fix_inline_json_tests {
             endpoint_versions: &endpoint_versions,
             query_param_versions: &query_param_versions,
             endpoint_variant: "GetAccessPolicyForResource".to_string(),
-            method_lit: "GET",
         };
         let mut out = String::new();
         emit_method(&multi_segment_endpoint(), &EmitMode::Dynamic(ctx), &mut out);
@@ -1034,7 +1025,6 @@ mod emit_fix_inline_json_tests {
             endpoint_versions: &endpoint_versions,
             query_param_versions: &query_param_versions,
             endpoint_variant: "ExportProcessGroup".to_string(),
-            method_lit: "GET",
         };
         let mut out = String::new();
         emit_method(&ep, &EmitMode::Dynamic(ctx), &mut out);
@@ -1069,7 +1059,6 @@ mod emit_fix_inline_json_tests {
             endpoint_versions: &endpoint_versions,
             query_param_versions: &query_param_versions,
             endpoint_variant: "VoidGet".to_string(),
-            method_lit: "GET",
         };
         let mut out = String::new();
         emit_method(&ep, &EmitMode::Dynamic(ctx), &mut out);
@@ -1101,7 +1090,6 @@ mod emit_fix_inline_json_tests {
             endpoint_versions: &endpoint_versions,
             query_param_versions: &query_param_versions,
             endpoint_variant: "CreateToken".to_string(),
-            method_lit: "POST",
         };
         let mut out = String::new();
         emit_method(&ep, &EmitMode::Dynamic(ctx), &mut out);

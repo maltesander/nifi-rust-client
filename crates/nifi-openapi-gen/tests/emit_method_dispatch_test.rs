@@ -80,7 +80,6 @@ fn emit_dynamic(ep: &Endpoint, endpoint_variant: &str) -> String {
         endpoint_versions: &versions,
         query_param_versions: &query_param_versions,
         endpoint_variant: endpoint_variant.to_string(),
-        method_lit: ep.method.as_str(),
     };
     let mut out = String::new();
     emit_method(ep, &EmitMode::Dynamic(ctx), &mut out);

@@ -2,10 +2,9 @@ use std::path::Path;
 
 use nifi_openapi_gen::canonical::{
     CanonicalEndpoint, CanonicalField, CanonicalSpec, CanonicalType, EndpointKey, VersionSet,
-    canonicalize, project,
+    canonicalize,
 };
 use nifi_openapi_gen::content_type::ResponseBodyKind;
-use nifi_openapi_gen::emit::{emit_api, emit_types};
 use nifi_openapi_gen::parser::{
     ApiSpec, Endpoint, Field, FieldType, HttpMethod, TagGroup, TypeDef, TypeKind, load,
 };
@@ -458,116 +457,4 @@ fn canonicalize_populates_per_version_specs() {
     assert_eq!(stored_26.all_types[0].fields.len(), 1);
     let stored_27 = canonical.per_version_specs.get("2.7.2").unwrap();
     assert_eq!(stored_27.all_types[0].fields.len(), 2);
-}
-
-#[test]
-fn project_returns_spec_for_known_version() {
-    let spec = make_spec_with_types(vec![make_type(
-        "AboutDto",
-        vec![make_field("title", FieldType::Str)],
-    )]);
-    let canonical = canonicalize(&[("2.8.0".to_string(), spec)]);
-
-    let projected = project(&canonical, "2.8.0").expect("version 2.8.0 present");
-    assert_eq!(projected.all_types.len(), 1);
-    assert_eq!(projected.all_types[0].name, "AboutDto");
-}
-
-#[test]
-fn project_returns_none_for_unknown_version() {
-    let spec = make_spec_with_types(vec![]);
-    let canonical = canonicalize(&[("2.8.0".to_string(), spec)]);
-
-    assert!(project(&canonical, "99.0.0").is_none());
-}
-
-#[test]
-fn project_single_version_round_trip_byte_identical_emit_api() {
-    let specs_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs");
-    let versions = ["2.6.0", "2.7.2", "2.8.0", "2.9.0"];
-
-    for version in versions {
-        let spec_path = specs_dir.join(version).join("nifi-api.json");
-        let original = load(spec_path.to_str().unwrap());
-
-        let canonical = canonicalize(&[(version.to_string(), original.clone())]);
-        let projected = project(&canonical, version)
-            .unwrap_or_else(|| panic!("project returned None for {version}"));
-
-        let original_emit = emit_api(&original);
-        let projected_emit = emit_api(projected);
-
-        assert_eq!(
-            original_emit, projected_emit,
-            "emit_api output diverged for {version}"
-        );
-    }
-}
-
-#[test]
-fn project_multi_version_round_trip_byte_identical_all_specs() {
-    let specs_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs");
-    let versions = ["2.6.0", "2.7.2", "2.8.0", "2.9.0"];
-
-    // Load each spec twice: once for the "original" baseline and once
-    // for the canonicalize input. Avoids mutating a single parse and
-    // comparing against itself.
-    let baselines: Vec<(String, ApiSpec)> = versions
-        .iter()
-        .map(|v| {
-            let path = specs_dir.join(v).join("nifi-api.json");
-            (v.to_string(), load(path.to_str().unwrap()))
-        })
-        .collect();
-    let inputs: Vec<(String, ApiSpec)> = versions
-        .iter()
-        .map(|v| {
-            let path = specs_dir.join(v).join("nifi-api.json");
-            (v.to_string(), load(path.to_str().unwrap()))
-        })
-        .collect();
-
-    let canonical = canonicalize(&inputs);
-
-    for (version, original) in &baselines {
-        let projected = project(&canonical, version)
-            .unwrap_or_else(|| panic!("project returned None for {version}"));
-
-        let original_api = emit_api(original);
-        let projected_api = emit_api(projected);
-        assert_eq!(
-            original_api, projected_api,
-            "multi-version emit_api diverged for {version}"
-        );
-
-        let original_types = emit_types(original);
-        let projected_types = emit_types(projected);
-        assert_eq!(
-            original_types, projected_types,
-            "multi-version emit_types diverged for {version}"
-        );
-    }
-}
-
-#[test]
-fn project_single_version_round_trip_byte_identical_emit_types() {
-    let specs_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs");
-    let versions = ["2.6.0", "2.7.2", "2.8.0", "2.9.0"];
-
-    for version in versions {
-        let spec_path = specs_dir.join(version).join("nifi-api.json");
-        let original = load(spec_path.to_str().unwrap());
-
-        let canonical = canonicalize(&[(version.to_string(), original.clone())]);
-        let projected = project(&canonical, version)
-            .unwrap_or_else(|| panic!("project returned None for {version}"));
-
-        let original_emit = emit_types(&original);
-        let projected_emit = emit_types(projected);
-
-        assert_eq!(
-            original_emit, projected_emit,
-            "emit_types output diverged for {version}"
-        );
-    }
 }

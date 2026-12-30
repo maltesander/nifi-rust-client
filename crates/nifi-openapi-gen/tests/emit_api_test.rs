@@ -1,4 +1,4 @@
-use nifi_openapi_gen::emit::{emit_api, emit_tests};
+use nifi_openapi_gen::emit::emit_api;
 use nifi_openapi_gen::parser::{
     ApiSpec, Endpoint, HttpMethod, PathParam, QueryParam, QueryParamType, RequestBodyKind, TagGroup,
 };
@@ -142,16 +142,6 @@ fn emit_delete_with_path_param_and_unwrap() {
 }
 
 #[test]
-fn emit_test_stub_for_get_endpoint() {
-    let out = emit_tests(&flow_spec());
-    assert!(out.contains("#[tokio::test]"), "{out}");
-    assert!(out.contains("async fn test_get_about_info"), "{out}");
-    assert!(out.contains("MockServer::start()"), "{out}");
-    assert!(out.contains("/nifi-api/flow/about"), "{out}");
-    assert!(out.contains("client.flow().get_about_info()"), "{out}");
-}
-
-#[test]
 fn emit_post_with_body() {
     let out = all_output(&flow_spec());
     assert!(out.contains("pub async fn create_processor"), "{out}");
@@ -292,7 +282,6 @@ fn emit_flat_method_takes_all_path_params() {
     assert!(out.contains("pub async fn get_verification"), "{out}");
     assert!(out.contains("id: &str"), "{out}");
     assert!(out.contains("request_id: &str"), "{out}");
-    // No `self.id` binding — the legacy sub-group injection is gone.
     assert!(
         !out.contains("let id = self.id"),
         "self.id binding should not be emitted: {out}"
@@ -302,28 +291,6 @@ fn emit_flat_method_takes_all_path_params() {
         out.contains("/services/{id}/config/verification-requests/{request_id}")
             || out.contains("format!"),
         "{out}"
-    );
-}
-
-#[test]
-fn emit_test_stub_for_flat_path_param_endpoint() {
-    let out = emit_tests(&services_spec());
-    // Flat API call: client.services().get_verification("test-id", "test-request_id")
-    // prettyplease may wrap the method chain across lines, so check the
-    // pieces separately.
-    assert!(out.contains("client"), "missing client: {out}");
-    assert!(out.contains(".services()"), "missing .services(): {out}");
-    assert!(
-        out.contains(".get_verification"),
-        "missing .get_verification: {out}"
-    );
-    assert!(
-        out.contains("\"test-id\""),
-        "missing test-id placeholder: {out}"
-    );
-    assert!(
-        out.contains("\"test-request_id\""),
-        "missing test-request_id placeholder: {out}"
     );
 }
 

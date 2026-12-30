@@ -237,7 +237,7 @@ pub fn load(path: &str) -> ApiSpec {
         .as_object()
         .unwrap_or_else(|| panic!("missing components.schemas"));
     let all_types = parse_all_types(schemas);
-    let tags = parse_tags(&spec, schemas, &all_types);
+    let tags = parse_tags(&spec, &all_types);
     let mut all_types = all_types;
 
     // Collect StringEnum TypeDefs from query params across all tags
@@ -561,11 +561,7 @@ fn path_param_is_multi_segment(param: &Value, raw_name: &str) -> bool {
     }
 }
 
-fn parse_tags(
-    spec: &Value,
-    _schemas: &serde_json::Map<String, Value>,
-    all_types: &[TypeDef],
-) -> Vec<TagGroup> {
+fn parse_tags(spec: &Value, all_types: &[TypeDef]) -> Vec<TagGroup> {
     let paths = match spec["paths"].as_object() {
         Some(p) => p,
         None => return vec![],
@@ -1143,8 +1139,7 @@ mod tests {
             },
             "components": {"schemas": {}}
         });
-        let schemas = spec["components"]["schemas"].as_object().unwrap().clone();
-        let _ = parse_tags(&spec, &schemas, &[]);
+        let _ = parse_tags(&spec, &[]);
     }
 
     #[test]
@@ -1153,8 +1148,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/2.9.0/nifi-api.json");
         let content = std::fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
-        let schemas = v["components"]["schemas"].as_object().unwrap().clone();
-        let tags = parse_tags(&v, &schemas, &[]);
+        let tags = parse_tags(&v, &[]);
         let all_eps: Vec<&Endpoint> = tags.iter().flat_map(|t| t.endpoints.iter()).collect();
         let ep = all_eps
             .iter()
@@ -1172,8 +1166,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/2.9.0/nifi-api.json");
         let content = std::fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
-        let schemas = v["components"]["schemas"].as_object().unwrap().clone();
-        let tags = parse_tags(&v, &schemas, &[]);
+        let tags = parse_tags(&v, &[]);
         let all_eps: Vec<&Endpoint> = tags.iter().flat_map(|t| t.endpoints.iter()).collect();
         let ep = all_eps
             .iter()
@@ -1191,8 +1184,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/2.9.0/nifi-api.json");
         let content = std::fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
-        let schemas = v["components"]["schemas"].as_object().unwrap().clone();
-        let tags = parse_tags(&v, &schemas, &[]);
+        let tags = parse_tags(&v, &[]);
         let ep = tags
             .iter()
             .flat_map(|t| t.endpoints.iter())
@@ -1210,8 +1202,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/2.9.0/nifi-api.json");
         let content = std::fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
-        let schemas = v["components"]["schemas"].as_object().unwrap().clone();
-        let tags = parse_tags(&v, &schemas, &[]);
+        let tags = parse_tags(&v, &[]);
         let ep = tags
             .iter()
             .flat_map(|t| t.endpoints.iter())
@@ -1241,8 +1232,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/2.9.0/nifi-api.json");
         let content = std::fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
-        let schemas = v["components"]["schemas"].as_object().unwrap().clone();
-        let tags = parse_tags(&v, &schemas, &[]);
+        let tags = parse_tags(&v, &[]);
         let ep = tags
             .iter()
             .flat_map(|t| {
@@ -1266,8 +1256,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/2.9.0/nifi-api.json");
         let content = std::fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
-        let schemas = v["components"]["schemas"].as_object().unwrap().clone();
-        let tags = parse_tags(&v, &schemas, &[]);
+        let tags = parse_tags(&v, &[]);
         let ep = tags
             .iter()
             .flat_map(|t| t.endpoints.iter())
