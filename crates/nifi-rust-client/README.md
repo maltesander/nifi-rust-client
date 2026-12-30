@@ -65,10 +65,10 @@ compile if it uses anything newer:
 <!-- DEPENDENCY_EXAMPLE_START -->
 ```toml
 [dependencies]
-nifi-rust-client = "0.18"
+nifi-rust-client = "0.19"
 
 # Or only the API that NiFi 2.6.0 has:
-nifi-rust-client = { version = "0.18", default-features = false, features = ["nifi-2-6-0"] }
+nifi-rust-client = { version = "0.19", default-features = false, features = ["nifi-2-6-0"] }
 ```
 <!-- DEPENDENCY_EXAMPLE_END -->
 

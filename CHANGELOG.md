@@ -3,6 +3,40 @@
 Changes to `nifi-rust-client`, `nifictl` and `nifi-openapi-gen`, which share one version since
 0.18.0. This file is generated from the commit messages, so do not edit it by hand.
 
+## [0.19.0] - 2026-12-30
+
+[Upgrade notes](https://github.com/maltesander/nifi-rust-client/blob/v0.19.0/UPGRADING.md) and
+[all changes since v0.18.0](https://github.com/maltesander/nifi-rust-client/compare/v0.18.0...v0.19.0)
+
+### Breaking Changes
+
+- **client:** Replace static and dynamic mode with one client ([896d0b0](https://github.com/maltesander/nifi-rust-client/commit/896d0b03551a338a0ce9fce96adde7eee790f0cd))
+- **ctl:** Use the unified client and ignore version_strategy ([e8534d7](https://github.com/maltesander/nifi-rust-client/commit/e8534d7fb11901c1153a837e33ef11c34693b410))
+- **nifictl:** Send the credentials of a context only to its server ([c607f1c](https://github.com/maltesander/nifi-rust-client/commit/c607f1ccf0e817252b294fa85ad8461da85684d9))
+
+### Added
+
+- **gen:** Derive version ranges from the merged specs ([f10203f](https://github.com/maltesander/nifi-rust-client/commit/f10203ff51eec800a63b7c790d5412fd187b7932))
+- **gen:** Emit enums that keep unknown values ([2b21cc2](https://github.com/maltesander/nifi-rust-client/commit/2b21cc2b1ad92078e2980a15b2233f987d7f2b1d))
+- **client:** Read the server version on demand ([7a224f7](https://github.com/maltesander/nifi-rust-client/commit/7a224f71a704977933e4b3aa2a5c69452578a2ec))
+- **gen:** Emit one client for all NiFi versions ([b77c448](https://github.com/maltesander/nifi-rust-client/commit/b77c4482dbb1ad317a2128a91db1cc0649faee8a))
+
+### Changed
+
+- **gen:** Remove the emitters of the two modes ([ec3830d](https://github.com/maltesander/nifi-rust-client/commit/ec3830d69f33c8659cfcec4f89e0ae3b52094139))
+
+### Fixed
+
+- **client:** Share a failed version check between concurrent calls ([9188e68](https://github.com/maltesander/nifi-rust-client/commit/9188e680fa0a600f202fcda8d5daee140a06af7e))
+- **gen:** Stop on changed parameters and duplicate method names ([cfbd3f6](https://github.com/maltesander/nifi-rust-client/commit/cfbd3f69c23dc74c2c50127f57f6764a2ea715ef))
+- **gen:** Keep removed API in nifictl ([ab74bf7](https://github.com/maltesander/nifi-rust-client/commit/ab74bf7195db32b5574ace63639205e40e95b608))
+- **client:** Limit the version text of the server ([3b45635](https://github.com/maltesander/nifi-rust-client/commit/3b45635eb9beb08ddd41d4c2be796370ab361502))
+
+### Documentation
+
+- Shorten the READMEs and describe the unified client ([2b2f8fd](https://github.com/maltesander/nifi-rust-client/commit/2b2f8fdb0cc6a14326dbde1f49963fd6060f6a21))
+- Complete the upgrade notes ([3df49cf](https://github.com/maltesander/nifi-rust-client/commit/3df49cfbe869e103763a70695b6063346042b8be))
+
 ## [0.18.0] - 2026-12-30
 
 [Upgrade notes](https://github.com/maltesander/nifi-rust-client/blob/v0.18.0/UPGRADING.md) and
