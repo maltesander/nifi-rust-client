@@ -105,4 +105,9 @@ create_policy "/parameter-contexts" "write"
 create_policy "/controller-services" "read"
 create_policy "/controller-services" "write"
 
+# NiFi sets up its JVM metrics during the first request for them. Two parallel first
+# requests fail with "A metric named ... already exists", so make that request here.
+curl -sk -o /dev/null -H "Authorization: Bearer ${TOKEN}" \
+    "${NIFI_URL}/nifi-api/flow/metrics/prometheus"
+
 echo "--- Policy bootstrap complete."

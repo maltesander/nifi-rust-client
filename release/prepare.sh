@@ -15,7 +15,7 @@ fi
 "${changelog[@]}" --prepend CHANGELOG.md
 cargo run -q -p nifi-openapi-gen # updates the version in the README examples
 
-# Lints first, then all tests in both modes, then the crates as published.
+# Lints first, then all tests, then the crates as published.
 pre-commit run --all-files
 pre-commit run --all-files --hook-stage pre-push
 cargo package --allow-dirty -p nifi-openapi-gen -p nifi-rust-client -p nifictl

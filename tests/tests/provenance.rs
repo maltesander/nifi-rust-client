@@ -1,4 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
 /// Integration tests for the Provenance and ProvenanceEvents APIs.
 /// Requires a running NiFi instance, use tests/run.sh to start one.
 mod helpers;

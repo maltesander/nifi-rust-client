@@ -1,24 +1,16 @@
-#![cfg(not(feature = "dynamic"))]
-/// Integration tests require a running NiFi instance.
-/// Use test/run.sh to start one, or set env vars manually:
-///   NIFI_URL          (default: https://localhost:8443)
-///   NIFI_USERNAME     (default: admin)
-///   NIFI_PASSWORD     (default: adminpassword123)
-///   NIFI_CA_CERT_PATH (optional: path to PEM CA cert for TLS verification)
-fn nifi_url() -> String {
-    std::env::var("NIFI_URL").unwrap_or_else(|_| "https://localhost:8443".to_string())
-}
+//! Integration tests require a running NiFi instance.
+//! Use tests/run.sh to start one, or set env vars manually:
+//!   NIFI_URL          (default: https://localhost:8443)
+//!   NIFI_USERNAME     (default: admin)
+//!   NIFI_PASSWORD     (default: adminpassword123)
+//!   NIFI_CA_CERT_PATH (optional: path to PEM CA cert for TLS verification)
 
-fn nifi_username() -> String {
-    std::env::var("NIFI_USERNAME").unwrap_or_else(|_| "admin".to_string())
-}
+mod helpers;
 
-fn nifi_password() -> String {
-    std::env::var("NIFI_PASSWORD").unwrap_or_else(|_| "adminpassword123".to_string())
-}
+use helpers::{nifi_password, nifi_url, nifi_username};
 
 #[tokio::test]
-#[ignore = "requires a running NiFi instance (use test/run.sh)"]
+#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
 async fn login_and_connect_insecure() {
     let client = nifi_rust_client::NifiClientBuilder::new(&nifi_url())
         .expect("failed to parse NiFi URL")
@@ -39,7 +31,7 @@ async fn login_and_connect_insecure() {
 }
 
 #[tokio::test]
-#[ignore = "requires a running NiFi instance (use test/run.sh)"]
+#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
 async fn login_and_connect_with_ca_cert() {
     let cert_path = match std::env::var("NIFI_CA_CERT_PATH") {
         Ok(p) => p,
@@ -68,4 +60,80 @@ async fn login_and_connect_with_ca_cert() {
         .get_about_info()
         .await
         .expect("failed to reach NiFi");
+}
+
+#[tokio::test]
+#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
+async fn server_version_is_a_2_x_version() {
+    let client = helpers::logged_in_client().await;
+    let version = client.server_version().await.expect("no server version");
+    assert_eq!(version.major, 2, "{version}");
+}
+
+/// The test server is a single node.
+#[tokio::test]
+#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
+async fn standalone_server_has_no_cluster_node_id() {
+    let client = helpers::logged_in_client().await;
+    let node = client.cluster_node_id().await.expect("request failed");
+    assert_eq!(node, None);
+}
+
+#[tokio::test]
+#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
+async fn about_returns_info() {
+    let client = helpers::logged_in_client().await;
+    let about = client
+        .flow()
+        .get_about_info()
+        .await
+        .expect("failed to get about");
+    assert!(about.title.is_some());
+    assert!(about.version.is_some());
+}
+
+#[tokio::test]
+#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
+async fn resources_returns_ok() {
+    let client = helpers::logged_in_client().await;
+    client
+        .resources()
+        .get_resources()
+        .await
+        .expect("failed to get resources");
+}
+
+#[tokio::test]
+#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
+async fn system_diagnostics_returns_ok() {
+    let client = helpers::logged_in_client().await;
+    client
+        .systemdiagnostics()
+        .get_system_diagnostics(None, None, None)
+        .await
+        .expect("failed to get system diagnostics");
+}
+
+#[tokio::test]
+#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
+async fn current_user_returns_identity() {
+    let client = helpers::logged_in_client().await;
+    let user = client
+        .flow()
+        .get_current_user()
+        .await
+        .expect("failed to get current user");
+    assert!(user.identity.is_some());
+}
+
+#[tokio::test]
+#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
+async fn get_process_group_root() {
+    let client = helpers::logged_in_client().await;
+    let pg = client
+        .processgroups()
+        .get_process_group("root")
+        .await
+        .expect("failed to get root process group");
+    assert!(pg.id.is_some());
 }

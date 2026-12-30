@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
-use super::common::{call_args, older_versions_cfg};
+use super::common::{call_args, version_test};
 use crate::diff::VersionDiff;
 use crate::parser::{ApiSpec, QueryParamType};
-use crate::util::{capitalize_first, version_to_feature, wire_to_pascal};
+use crate::util::{capitalize_first, wire_to_pascal};
 
 /// Generates integration tests verifying added query params are passed on
 /// supporting versions and rejected (`UnsupportedQueryParam`) on older
@@ -24,10 +24,6 @@ pub fn emit_query_param_coverage_tests(
     let mut tested: HashSet<String> = HashSet::new();
 
     for diff in diffs {
-        let to_feature = version_to_feature(&diff.to);
-
-        let negative_cfg = older_versions_cfg(all_specs, &diff.to);
-
         // Find the "to" spec so we can look up endpoint metadata.
         let to_spec = match all_specs.iter().find(|(v, _)| v == &diff.to) {
             Some((_, spec)) => spec,
@@ -66,63 +62,21 @@ pub fn emit_query_param_coverage_tests(
                     rust_name = qp.rust_name,
                 );
 
-                // Build the argument expression for the target param.
-                let (param_arg, extra_use) = param_sample_arg(qp);
-
+                let param_arg = param_sample_arg(qp);
                 let call_args = call_args(endpoint, Some((&qp.rust_name, &param_arg)));
-
-                // Extra use statement line (if any).
-                let use_type_line = extra_use
-                    .as_deref()
-                    .map(|s| format!("    {s}\n"))
-                    .unwrap_or_default();
-
-                // Positive test: param accepted on the version that added it.
-                let accepted_test = format!(
-                    r#"#[cfg(feature = "{to_feature}")]
-#[tokio::test]
-#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
-async fn {base_name}_accepted() {{
-{use_type_line}
-    let client = helpers::dynamic_logged_in_client().await;
-    let result = client.{accessor}.{fn_name}({call_args}).await;
-    assert!(result.is_ok(), "expected param {param_name} to be accepted, got: {{:?}}", result.unwrap_err());
-}}"#,
-                    to_feature = to_feature,
-                    base_name = base_name,
-                    use_type_line = use_type_line,
-                    accessor = accessor,
-                    fn_name = endpoint.fn_name,
-                    call_args = call_args,
-                    param_name = param_name,
+                let call = format!(
+                    "client.{accessor}.{fn_name}({call_args}).await",
+                    fn_name = endpoint.fn_name
                 );
-
-                // Negative test: the client rejects the param on older versions.
-                let errors_test = format!(
-                    r#"#[cfg({negative_cfg})]
-#[tokio::test]
-#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
-async fn {base_name}_errors_on_older() {{
-{use_type_line}
-    let client = helpers::dynamic_logged_in_client().await;
-    let result = client.{accessor}.{fn_name}({call_args}).await;
-    let err = result.unwrap_err();
-    assert!(
-        matches!(err, nifi_rust_client::NifiError::UnsupportedQueryParam {{ .. }}),
-        "expected UnsupportedQueryParam for param '{param_name}' on older version, got: {{err:?}}"
-    );
-}}"#,
-                    negative_cfg = negative_cfg,
-                    base_name = base_name,
-                    use_type_line = use_type_line,
-                    accessor = accessor,
-                    fn_name = endpoint.fn_name,
-                    call_args = call_args,
-                    param_name = param_name,
+                let newer = format!("{call}.expect(\"the param should be accepted\");");
+                let older = format!(
+                    r#"let err = {call}.unwrap_err();
+        assert!(
+            matches!(err, nifi_rust_client::NifiError::UnsupportedQueryParam {{ .. }}),
+            "expected UnsupportedQueryParam, got: {{err:?}}"
+        );"#
                 );
-
-                tests.push(accepted_test);
-                tests.push(errors_test);
+                tests.push(version_test(&base_name, &diff.to, &newer, &older));
                 tested.insert(format!(
                     "{} {} {param_name}",
                     ep_change.method.as_str(),
@@ -146,10 +100,8 @@ pub fn collect_query_param_metadata(
     tested
 }
 
-/// Build the `Some(...)` sample argument (and optional `use` statement) for a
-/// query param in the generated coverage test. No catch-all, so
-/// that a new `QueryParamType` variant fails to compile here.
-fn param_sample_arg(qp: &crate::parser::QueryParam) -> (String, Option<String>) {
+/// The `Some(...)` sample argument for a query param. No catch-all, so that a new `QueryParamType` variant fails to compile here.
+fn param_sample_arg(qp: &crate::parser::QueryParam) -> String {
     match &qp.ty {
         QueryParamType::Enum(variants) => {
             let enum_type_name = qp
@@ -160,14 +112,12 @@ fn param_sample_arg(qp: &crate::parser::QueryParam) -> (String, Option<String>) 
                 .first()
                 .map(|v| wire_to_pascal(v))
                 .unwrap_or_else(|| "Unknown".to_string());
-            let arg = format!("Some({enum_type_name}::{first_variant})");
-            let use_stmt = format!("use nifi_rust_client::dynamic::types::{enum_type_name};");
-            (arg, Some(use_stmt))
+            format!("Some(nifi_rust_client::types::{enum_type_name}::{first_variant})")
         }
-        QueryParamType::Str => ("Some(\"test-value\")".to_string(), None),
-        QueryParamType::Bool => ("Some(true)".to_string(), None),
-        QueryParamType::I32 | QueryParamType::I64 => ("Some(1)".to_string(), None),
-        QueryParamType::F64 => ("Some(1.0)".to_string(), None),
+        QueryParamType::Str => "Some(\"test-value\")".to_string(),
+        QueryParamType::Bool => "Some(true)".to_string(),
+        QueryParamType::I32 | QueryParamType::I64 => "Some(1)".to_string(),
+        QueryParamType::F64 => "Some(1.0)".to_string(),
     }
 }
 
@@ -191,23 +141,19 @@ mod tests {
     #[test]
     fn param_sample_arg_is_typed_per_query_param_type() {
         assert_eq!(
-            param_sample_arg(&qp(QueryParamType::Str)).0,
+            param_sample_arg(&qp(QueryParamType::Str)),
             "Some(\"test-value\")"
         );
-        assert_eq!(param_sample_arg(&qp(QueryParamType::Bool)).0, "Some(true)");
-        assert_eq!(param_sample_arg(&qp(QueryParamType::I32)).0, "Some(1)");
-        assert_eq!(param_sample_arg(&qp(QueryParamType::I64)).0, "Some(1)");
-        assert_eq!(param_sample_arg(&qp(QueryParamType::F64)).0, "Some(1.0)");
+        assert_eq!(param_sample_arg(&qp(QueryParamType::Bool)), "Some(true)");
+        assert_eq!(param_sample_arg(&qp(QueryParamType::I32)), "Some(1)");
+        assert_eq!(param_sample_arg(&qp(QueryParamType::I64)), "Some(1)");
+        assert_eq!(param_sample_arg(&qp(QueryParamType::F64)), "Some(1.0)");
 
-        let (arg, use_stmt) = param_sample_arg(&QueryParam {
+        let arg = param_sample_arg(&QueryParam {
             enum_type_name: Some("DiagnosticLevel".to_string()),
             ..qp(QueryParamType::Enum(vec!["BASIC".to_string()]))
         });
-        assert_eq!(arg, "Some(DiagnosticLevel::Basic)");
-        assert_eq!(
-            use_stmt.as_deref(),
-            Some("use nifi_rust_client::dynamic::types::DiagnosticLevel;")
-        );
+        assert_eq!(arg, "Some(nifi_rust_client::types::DiagnosticLevel::Basic)");
     }
 
     fn empty_spec() -> ApiSpec {

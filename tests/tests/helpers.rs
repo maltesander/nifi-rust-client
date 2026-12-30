@@ -3,7 +3,16 @@
 // functions here are used via `mod helpers;` in sibling test files.
 #![allow(dead_code)]
 
-use nifi_rust_client::NifiClientBuilder;
+use nifi_rust_client::{
+    NifiClient, NifiClientBuilder,
+    types::{
+        ConnectableDto, ConnectableDtoType, ConnectionDto, ConnectionEntity,
+        ConnectionEntityDestinationType, ConnectionEntitySourceType, PositionDto, ProcessGroupDto,
+        ProcessGroupEntity, ProcessorConfigDto, ProcessorDto, ProcessorDtoState, ProcessorEntity,
+        ProcessorRunStatusEntity, ProcessorRunStatusEntityState, ProvenanceDto, ProvenanceEntity,
+        ProvenanceEventDto, ProvenanceRequestDto, RevisionDto,
+    },
+};
 
 pub fn nifi_url() -> String {
     std::env::var("NIFI_URL").unwrap_or_else(|_| "https://localhost:8443".to_string())
@@ -17,18 +26,6 @@ pub fn nifi_password() -> String {
     std::env::var("NIFI_PASSWORD").unwrap_or_else(|_| "adminpassword123".to_string())
 }
 
-// ── Static-mode helpers (not available when `dynamic` feature is active) ─────
-
-#[cfg(not(feature = "dynamic"))]
-use nifi_rust_client::{
-    NifiClient,
-    types::{
-        PositionDto, ProcessGroupDto, ProcessGroupEntity, ProcessorRunStatusEntity,
-        ProcessorRunStatusEntityState, RevisionDto,
-    },
-};
-
-#[cfg(not(feature = "dynamic"))]
 pub async fn logged_in_client() -> NifiClient {
     let client = NifiClientBuilder::new(&nifi_url())
         .expect("failed to parse NiFi URL")
@@ -75,7 +72,6 @@ pub async fn logged_in_client() -> NifiClient {
 
 /// Create a throwaway process group under root for use as a test parent.
 /// Returns `(id, revision_version)`.
-#[cfg(not(feature = "dynamic"))]
 pub async fn create_temp_process_group(client: &NifiClient, name: &str) -> (String, i64) {
     let body = ProcessGroupEntity {
         component: Some(ProcessGroupDto {
@@ -106,7 +102,6 @@ pub async fn create_temp_process_group(client: &NifiClient, name: &str) -> (Stri
     (id, version)
 }
 
-#[cfg(not(feature = "dynamic"))]
 pub async fn delete_temp_process_group(client: &NifiClient, id: &str, version: i64) {
     client
         .processgroups()
@@ -115,7 +110,6 @@ pub async fn delete_temp_process_group(client: &NifiClient, id: &str, version: i
         .expect("failed to delete temp process group");
 }
 
-#[cfg(not(feature = "dynamic"))]
 pub fn revision(version: i64) -> RevisionDto {
     RevisionDto {
         version: Some(version),
@@ -124,7 +118,6 @@ pub fn revision(version: i64) -> RevisionDto {
 }
 
 /// Start a processor and return the new revision version.
-#[cfg(not(feature = "dynamic"))]
 pub async fn start_processor(client: &NifiClient, proc_id: &str, version: i64) -> i64 {
     let result = client
         .processors()
@@ -146,7 +139,6 @@ pub async fn start_processor(client: &NifiClient, proc_id: &str, version: i64) -
 }
 
 /// Stop a processor and return the new revision version.
-#[cfg(not(feature = "dynamic"))]
 pub async fn stop_processor(client: &NifiClient, proc_id: &str, version: i64) -> i64 {
     let result = client
         .processors()
@@ -167,68 +159,25 @@ pub async fn stop_processor(client: &NifiClient, proc_id: &str, version: i64) ->
         .expect("stopped entity has no revision version")
 }
 
-// ── Dynamic-mode helpers ─────────────────────────────────────────────────────
-
-#[cfg(feature = "dynamic")]
-pub async fn dynamic_logged_in_client() -> nifi_rust_client::dynamic::DynamicClient {
-    let client = NifiClientBuilder::new(&nifi_url())
-        .expect("failed to parse NiFi URL")
-        .danger_accept_invalid_certs(true)
-        .build_dynamic()
-        .expect("failed to build dynamic client");
-
-    // Reuse a cached token when multiple tests run concurrently to avoid hitting
-    // NiFi's rate limit on the login endpoint (HTTP 429 Too Many Requests).
-    let token_path = {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let mut h = DefaultHasher::new();
-        nifi_url().hash(&mut h);
-        std::path::PathBuf::from(format!("/tmp/nifi_test_token_dynamic_{:x}", h.finish()))
-    };
-
-    // Try reading a cached token first.
-    if let Ok(token) = std::fs::read_to_string(&token_path) {
-        let token = token.trim().to_string();
-        if !token.is_empty() {
-            client.set_token(token).await;
-            // Detect version using the cached token.
-            if client.detect_version().await.is_ok() && client.flow().get_about_info().await.is_ok()
-            {
-                return client;
-            }
-            // Token expired, fall through to re-login below.
-        }
-    }
-
-    // login() authenticates AND detects the NiFi version automatically.
-    client
-        .login(&nifi_username(), &nifi_password())
+/// Whether the server runs the given NiFi version, as major and minor, or a newer one.
+pub async fn server_is_at_least(client: &NifiClient, version: (u64, u64)) -> bool {
+    let server = client
+        .server_version()
         .await
-        .expect("failed to log in");
-
-    // Cache the fresh token for sibling tests in this run.
-    if let Some(token) = client.token().await {
-        let _ = std::fs::write(&token_path, token);
-    }
-
-    client
+        .expect("failed to read the server version");
+    (server.major, server.minor) >= version
 }
 
-// ── Test flow setup (dynamic mode) ──────────────────────────────────────────
+// ── Test flow setup ─────────────────────────────────────────────────────────
 //
 // A minimal GenerateFlowFile → LogAttribute flow used by field-presence tests.
 // The flow is created once per test binary via `OnceCell` and left running.
 // Each call to `ensure_test_flow` verifies the processors are still running.
 
-#[cfg(feature = "dynamic")]
 pub const TEST_FLOW_PG_NAME: &str = "nifi_rust_client_test__field_presence";
-#[cfg(feature = "dynamic")]
 pub const TEST_FLOW_GFF_NAME: &str = "nifi_rust_client_test__generate_flow_file";
-#[cfg(feature = "dynamic")]
 pub const TEST_FLOW_LA_NAME: &str = "nifi_rust_client_test__log_attribute";
 
-#[cfg(feature = "dynamic")]
 pub struct TestFlowIds {
     pub pg_id: String,
     pub gff_id: String,
@@ -237,19 +186,11 @@ pub struct TestFlowIds {
     pub la_revision: i64,
 }
 
-#[cfg(feature = "dynamic")]
 static TEST_FLOW: tokio::sync::OnceCell<TestFlowIds> = tokio::sync::OnceCell::const_new();
 
 /// Ensures the test flow exists and is running. Creates it on first call;
 /// verifies processors are running on every call.
-#[cfg(feature = "dynamic")]
-pub async fn ensure_test_flow(
-    client: &nifi_rust_client::dynamic::DynamicClient,
-) -> &'static TestFlowIds {
-    use nifi_rust_client::dynamic::types::{
-        PositionDto, ProcessGroupDto, ProcessGroupEntity, RevisionDto,
-    };
-
+pub async fn ensure_test_flow(client: &NifiClient) -> &'static TestFlowIds {
     let ids = TEST_FLOW
         .get_or_init(|| async {
             // ── Find or create the dedicated child PG ───────────────────────
@@ -277,24 +218,7 @@ pub async fn ensure_test_flow(
             let pg_id = if let Some(pg) = existing_pg {
                 pg.id.clone().expect("test PG has no id")
             } else {
-                let mut pos = PositionDto::default();
-                pos.x = Some(0.0);
-                pos.y = Some(0.0);
-                let mut pg_dto = ProcessGroupDto::default();
-                pg_dto.name = Some(TEST_FLOW_PG_NAME.to_string());
-                pg_dto.position = Some(pos);
-                let mut revision = RevisionDto::default();
-                revision.version = Some(0);
-                let mut body = ProcessGroupEntity::default();
-                body.component = Some(pg_dto);
-                body.revision = Some(revision);
-
-                let created = client
-                    .processgroups()
-                    .create_process_group("root", None, &body)
-                    .await
-                    .expect("failed to create test PG");
-                created.id.clone().expect("created PG has no id")
+                create_temp_process_group(client, TEST_FLOW_PG_NAME).await.0
             };
 
             // ── Find or create processors inside the child PG ───────────────
@@ -425,54 +349,26 @@ pub async fn ensure_test_flow(
 }
 
 /// Quick check that the test flow processors are running; restarts if stopped.
-#[cfg(feature = "dynamic")]
-async fn verify_test_flow_running(
-    client: &nifi_rust_client::dynamic::DynamicClient,
-    ids: &TestFlowIds,
-) {
+async fn verify_test_flow_running(client: &NifiClient, ids: &TestFlowIds) {
     for proc_id in [&ids.gff_id, &ids.la_id] {
         start_if_not_running(client, proc_id, 0).await;
     }
 }
 
 /// Fetches a processor's state and starts it if not running.
-#[cfg(feature = "dynamic")]
-async fn start_if_not_running(
-    client: &nifi_rust_client::dynamic::DynamicClient,
-    proc_id: &str,
-    fallback_rev: i64,
-) {
+async fn start_if_not_running(client: &NifiClient, proc_id: &str, fallback_rev: i64) {
     let proc = client
         .processors()
         .get_processor(proc_id)
         .await
         .expect("failed to get processor");
-    let state = proc
-        .component
-        .as_ref()
-        .and_then(|c| c.state.as_deref())
-        .unwrap_or("UNKNOWN");
-    if state != "RUNNING" {
-        let rev = proc
-            .revision
-            .as_ref()
-            .and_then(|r| r.version)
-            .unwrap_or(fallback_rev);
-        let mut body = nifi_rust_client::dynamic::types::ProcessorRunStatusEntity::default();
-        body.state = Some("RUNNING".to_string());
-        let mut revision = nifi_rust_client::dynamic::types::RevisionDto::default();
-        revision.version = Some(rev);
-        body.revision = Some(revision);
-        client
-            .processors()
-            .update_run_status(proc_id, &body)
-            .await
-            .expect("failed to start processor");
+    let state = proc.component.as_ref().and_then(|c| c.state.as_ref());
+    if state != Some(&ProcessorDtoState::Running) {
+        let version = proc.revision.as_ref().and_then(|r| r.version);
+        start_processor(client, proc_id, version.unwrap_or(fallback_rev)).await;
     }
 }
 
-/// Build a ProcessorEntity for creating a processor (non-exhaustive safe).
-#[cfg(feature = "dynamic")]
 fn make_processor_entity(
     name: &str,
     processor_type: &str,
@@ -480,80 +376,51 @@ fn make_processor_entity(
     y: f64,
     scheduling_period: Option<&str>,
     auto_terminate: Option<Vec<String>>,
-) -> nifi_rust_client::dynamic::types::ProcessorEntity {
-    use nifi_rust_client::dynamic::types::{
-        PositionDto, ProcessorConfigDto, ProcessorDto, ProcessorEntity, RevisionDto,
-    };
-
-    let mut pos = PositionDto::default();
-    pos.x = Some(x);
-    pos.y = Some(y);
-
-    let mut config = ProcessorConfigDto::default();
-    if let Some(period) = scheduling_period {
-        config.scheduling_period = Some(period.to_string());
+) -> ProcessorEntity {
+    ProcessorEntity {
+        component: Some(ProcessorDto {
+            name: Some(name.to_string()),
+            r#type: Some(processor_type.to_string()),
+            position: Some(PositionDto {
+                x: Some(x),
+                y: Some(y),
+            }),
+            config: Some(ProcessorConfigDto {
+                scheduling_period: scheduling_period.map(str::to_string),
+                auto_terminated_relationships: auto_terminate,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        revision: Some(revision(0)),
+        ..Default::default()
     }
-    if let Some(rels) = auto_terminate {
-        config.auto_terminated_relationships = Some(rels);
-    }
-
-    let mut dto = ProcessorDto::default();
-    dto.name = Some(name.to_string());
-    dto.r#type = Some(processor_type.to_string());
-    dto.position = Some(pos);
-    dto.config = Some(config);
-
-    let mut revision = RevisionDto::default();
-    revision.version = Some(0);
-
-    let mut entity = ProcessorEntity::default();
-    entity.component = Some(dto);
-    entity.revision = Some(revision);
-    entity
 }
 
-/// Build a ConnectionEntity for connecting two processors (non-exhaustive safe).
-#[cfg(feature = "dynamic")]
-fn make_connection_entity(
-    source_id: &str,
-    dest_id: &str,
-    group_id: &str,
-) -> nifi_rust_client::dynamic::types::ConnectionEntity {
-    use nifi_rust_client::dynamic::types::{
-        ConnectableDto, ConnectionDto, ConnectionEntity, RevisionDto,
+/// A connection for the `success` relationship between two processors.
+fn make_connection_entity(source_id: &str, dest_id: &str, group_id: &str) -> ConnectionEntity {
+    let end = |id: &str| ConnectableDto {
+        id: id.to_string(),
+        group_id: group_id.to_string(),
+        r#type: ConnectableDtoType::Processor,
+        ..Default::default()
     };
-
-    let mut src = ConnectableDto::default();
-    src.id = source_id.to_string();
-    src.group_id = group_id.to_string();
-    src.r#type = "PROCESSOR".to_string();
-
-    let mut dst = ConnectableDto::default();
-    dst.id = dest_id.to_string();
-    dst.group_id = group_id.to_string();
-    dst.r#type = "PROCESSOR".to_string();
-
-    let mut conn_dto = ConnectionDto::default();
-    conn_dto.source = Some(src);
-    conn_dto.destination = Some(dst);
-    conn_dto.selected_relationships = Some(vec!["success".to_string()]);
-
-    let mut revision = RevisionDto::default();
-    revision.version = Some(0);
-
-    let mut entity = ConnectionEntity::default();
-    entity.source_type = "PROCESSOR".to_string();
-    entity.destination_type = "PROCESSOR".to_string();
-    entity.component = Some(conn_dto);
-    entity.revision = Some(revision);
-    entity
+    ConnectionEntity {
+        source_type: ConnectionEntitySourceType::Processor,
+        destination_type: ConnectionEntityDestinationType::Processor,
+        component: Some(ConnectionDto {
+            source: Some(end(source_id)),
+            destination: Some(end(dest_id)),
+            selected_relationships: Some(vec!["success".to_string()]),
+            ..Default::default()
+        }),
+        revision: Some(revision(0)),
+        ..Default::default()
+    }
 }
 
 /// Returns a `ProcessorEntity` from the test flow (the GenerateFlowFile processor).
-#[cfg(feature = "dynamic")]
-pub async fn get_test_processor_entity(
-    client: &nifi_rust_client::dynamic::DynamicClient,
-) -> nifi_rust_client::dynamic::types::ProcessorEntity {
+pub async fn get_test_processor_entity(client: &NifiClient) -> ProcessorEntity {
     let ids = ensure_test_flow(client).await;
     client
         .processors()
@@ -565,26 +432,23 @@ pub async fn get_test_processor_entity(
 /// Returns a `ProvenanceEventDto` from the test flow. Submits a provenance query,
 /// polls until finished, and retries up to 10 times (with 2s sleeps) to allow
 /// the GenerateFlowFile processor to produce events.
-#[cfg(feature = "dynamic")]
 #[allow(clippy::panic)]
-pub async fn get_test_provenance_event(
-    client: &nifi_rust_client::dynamic::DynamicClient,
-) -> nifi_rust_client::dynamic::types::ProvenanceEventDto {
-    use nifi_rust_client::dynamic::types::{ProvenanceDto, ProvenanceEntity, ProvenanceRequestDto};
-
+pub async fn get_test_provenance_event(client: &NifiClient) -> ProvenanceEventDto {
     let _ids = ensure_test_flow(client).await;
 
     // Give the flow time to generate events.
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
 
     for attempt in 0..10 {
-        let mut request = ProvenanceRequestDto::default();
-        request.max_results = Some(10);
-        request.incremental_results = Some(false);
-        let mut prov_dto = ProvenanceDto::default();
-        prov_dto.request = Some(request);
         let query_body = ProvenanceEntity {
-            provenance: Some(prov_dto),
+            provenance: Some(ProvenanceDto {
+                request: Some(ProvenanceRequestDto {
+                    max_results: Some(10),
+                    incremental_results: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
         };
         let submitted = client
             .provenance()
@@ -594,7 +458,7 @@ pub async fn get_test_provenance_event(
         let query_id = submitted.id.clone().expect("provenance query has no id");
 
         // Waits until the query is finished, then deletes it.
-        let provenance = nifi_rust_client::wait::provenance_query_dynamic(
+        let provenance = nifi_rust_client::wait::provenance_query(
             client,
             &query_id,
             nifi_rust_client::wait::WaitConfig::default(),

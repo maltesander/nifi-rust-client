@@ -47,9 +47,8 @@ jobs:
           done
 
       - run: cargo deny check
-      - run: cargo test --workspace --all-features --exclude nifi-integration-tests
-      # Static mode. The run above enables `dynamic`, which compiles these tests out.
-      - run: cargo test -p nifi-rust-client
+      - run: cargo test --workspace --all-features
+      - run: cargo test -p nifi-rust-client --no-default-features
       # Builds the crates exactly as they will be published.
       - run: cargo package -p nifi-openapi-gen -p nifi-rust-client -p nifictl
 

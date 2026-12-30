@@ -1,13 +1,12 @@
 use std::collections::HashSet;
 
-use super::common::{call_args, older_versions_cfg};
+use super::common::{call_args, version_test};
 use super::overrides::{EndpointBehavior, lookup_endpoint_override};
 use crate::diff::{EndpointSummary, VersionDiff};
 use crate::parser::{ApiSpec, Endpoint, HttpMethod};
-use crate::util::version_to_feature;
 
-/// Generates integration tests verifying endpoints added in a version work on that
-/// version and return `UnsupportedEndpoint` on older versions.
+/// Generates integration tests verifying endpoints added in a version work from that
+/// version on and return `UnsupportedEndpoint` on older versions.
 ///
 /// Returns `(generated_code, tested_keys)` where tested_keys contains
 /// `"{METHOD} {path}"` strings for each endpoint that got at least one test.
@@ -27,10 +26,6 @@ pub fn emit_endpoint_availability_tests(
             continue;
         }
 
-        let to_feature = version_to_feature(&diff.to);
-
-        let negative_cfg = older_versions_cfg(all_specs, &diff.to);
-
         // Find the "to" spec so we can look up endpoint metadata.
         let to_spec = match all_specs.iter().find(|(v, _)| v == &diff.to) {
             Some((_, spec)) => spec,
@@ -48,68 +43,32 @@ pub fn emit_endpoint_availability_tests(
             let accessor = format!("{}()", tag_group.accessor_fn);
             let call_args = call_args(endpoint, None);
 
-            // Track that this endpoint has at least one test (the negative test
-            // is always generated below, so every endpoint that reaches here is tested).
             tested.insert(format!("{} {}", added.method.as_str(), added.path));
 
+            let call = format!(
+                "client.{accessor}.{fn_name}({call_args}).await",
+                fn_name = endpoint.fn_name
+            );
             // An override wins over is_safe_endpoint.
-            let override_entry =
-                lookup_endpoint_override(&added.method, &added.path, &tag_group.tag);
-
-            match override_entry {
+            let newer = match lookup_endpoint_override(&added.method, &added.path, &tag_group.tag) {
                 Some(ov) => match &ov.behavior {
                     EndpointBehavior::SkipPositiveTest { reason } => {
-                        tests.push(format!(
-                            "// positive test for `{method:?} {path}` skipped by overrides\n\
-                             // reason: {reason}",
-                            method = added.method,
-                            path = added.path,
-                            reason = reason,
-                        ));
+                        format!("// Not called, see the overrides in the generator: {reason}")
                     }
                 },
                 None if is_safe_endpoint(added, endpoint) => {
-                    let positive_test = format!(
-                        r#"#[cfg(feature = "{to_feature}")]
-#[tokio::test]
-#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
-async fn {base_name}_available() {{
-    let client = helpers::dynamic_logged_in_client().await;
-    let result = client.{accessor}.{fn_name}({call_args}).await;
-    assert!(result.is_ok(), "expected endpoint to be available, got: {{:?}}", result.unwrap_err());
-}}"#,
-                        to_feature = to_feature,
-                        base_name = base_name,
-                        accessor = accessor,
-                        fn_name = endpoint.fn_name,
-                        call_args = call_args,
-                    );
-                    tests.push(positive_test);
+                    format!("{call}.expect(\"the endpoint should be available\");")
                 }
-                None => {}
-            }
-
-            // Negative test, only on versions that lack this endpoint.
-            let negative_test = format!(
-                r#"#[cfg({negative_cfg})]
-#[tokio::test]
-#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
-async fn {base_name}_unsupported() {{
-    let client = helpers::dynamic_logged_in_client().await;
-    let result = client.{accessor}.{fn_name}({call_args}).await;
-    let err = result.unwrap_err();
-    assert!(
-        matches!(err, nifi_rust_client::NifiError::UnsupportedEndpoint {{ .. }}),
-        "expected UnsupportedEndpoint, got: {{err:?}}"
-    );
-}}"#,
-                negative_cfg = negative_cfg,
-                base_name = base_name,
-                accessor = accessor,
-                fn_name = endpoint.fn_name,
-                call_args = call_args,
+                None => "// Not called: the test has no valid arguments for it.".to_string(),
+            };
+            let older = format!(
+                r#"let err = {call}.unwrap_err();
+        assert!(
+            matches!(err, nifi_rust_client::NifiError::UnsupportedEndpoint {{ .. }}),
+            "expected UnsupportedEndpoint, got: {{err:?}}"
+        );"#
             );
-            tests.push(negative_test);
+            tests.push(version_test(&base_name, &diff.to, &newer, &older));
         }
     }
 
@@ -282,18 +241,13 @@ mod tests {
 
         let (result, _) = emit_endpoint_availability_tests(&specs, &diffs);
 
+        let (newer, older) = result.split_once("} else {").unwrap();
         assert!(
-            !result.contains("endpoint_connectors_get_connector_available"),
-            "positive test must be skipped for Connectors tag, got:\n{result}"
+            newer.contains("// Not called, see the overrides"),
+            "{newer}"
         );
-        assert!(
-            result.contains("endpoint_connectors_get_connector_unsupported"),
-            "negative test must still be emitted, got:\n{result}"
-        );
-        assert!(
-            result.contains("skipped by overrides"),
-            "generated file should explain why the positive test was skipped, got:\n{result}"
-        );
+        assert!(!newer.contains(".get_connector("), "{newer}");
+        assert!(older.contains("UnsupportedEndpoint"), "{older}");
     }
 
     #[test]
@@ -315,10 +269,8 @@ mod tests {
 
         let (result, _) = emit_endpoint_availability_tests(&specs, &diffs);
 
-        assert!(
-            result.contains("endpoint_flow_get_about_info_available"),
-            "positive test should be emitted for non-overridden Flow tag, got:\n{result}"
-        );
+        let (newer, _) = result.split_once("} else {").unwrap();
+        assert!(newer.contains(".expect("), "{newer}");
     }
 
     #[test]

@@ -1,4 +1,3 @@
-#![cfg(feature = "dynamic")]
 //! End-to-end integration tests for the flow portability endpoints
 //! (`export_process_group`, `upload_process_group`, `replace_process_group`)
 //! against a live NiFi instance.
@@ -8,50 +7,9 @@
 
 mod helpers;
 
-use helpers::dynamic_logged_in_client;
-use nifi_rust_client::bulk;
-use nifi_rust_client::dynamic::types::{
-    PositionDto, ProcessGroupDto, ProcessGroupEntity, ProcessGroupImportEntity, RevisionDto,
-};
-
-/// Create a throwaway child PG under root and return `(id, revision_version)`.
-async fn create_temp_pg(
-    client: &nifi_rust_client::dynamic::DynamicClient,
-    name: &str,
-) -> (String, i64) {
-    let mut position = PositionDto::default();
-    position.x = Some(0.0);
-    position.y = Some(0.0);
-    let mut component = ProcessGroupDto::default();
-    component.name = Some(name.to_string());
-    component.position = Some(position);
-    let mut revision = RevisionDto::default();
-    revision.version = Some(0);
-    let mut body = ProcessGroupEntity::default();
-    body.component = Some(component);
-    body.revision = Some(revision);
-
-    let created = client
-        .processgroups()
-        .create_process_group("root", None, &body)
-        .await
-        .expect("create_process_group failed");
-    let id = created.id.clone().expect("created PG has no id");
-    let version = created
-        .revision
-        .as_ref()
-        .and_then(|r| r.version)
-        .expect("created PG has no revision version");
-    (id, version)
-}
-
-async fn delete_temp_pg(client: &nifi_rust_client::dynamic::DynamicClient, id: &str, version: i64) {
-    client
-        .processgroups()
-        .remove_process_group(id, Some(&version.to_string()), None, None)
-        .await
-        .expect("remove_process_group failed");
-}
+use helpers::{delete_temp_process_group, logged_in_client};
+use nifi_rust_client::types::ProcessGroupImportEntity;
+use nifi_rust_client::{NifiClient, bulk};
 
 /// Issue `empty-all-connections-requests` against `pg_id` and poll until the
 /// server reports the drop as finished, then clean up the request tracker.
@@ -60,7 +18,7 @@ async fn delete_temp_pg(client: &nifi_rust_client::dynamic::DynamicClient, id: &
 /// queued flowfiles. Tests that import a live root-level flow (where
 /// processors produce data on start) must drain queues before deletion.
 #[allow(clippy::panic)]
-async fn empty_all_queues(client: &nifi_rust_client::dynamic::DynamicClient, pg_id: &str) {
+async fn empty_all_queues(client: &NifiClient, pg_id: &str) {
     let created = client
         .processgroups()
         .create_empty_all_connections_request(pg_id)
@@ -99,7 +57,7 @@ async fn empty_all_queues(client: &nifi_rust_client::dynamic::DynamicClient, pg_
 #[tokio::test]
 #[ignore = "requires a running NiFi instance (use tests/run.sh)"]
 async fn flow_export_returns_registered_flow_snapshot_shape() {
-    let client = dynamic_logged_in_client().await;
+    let client = logged_in_client().await;
     let snapshot = client
         .processgroups()
         .export_process_group("root", None, None)
@@ -121,7 +79,7 @@ async fn flow_export_returns_registered_flow_snapshot_shape() {
 #[tokio::test]
 #[ignore = "requires a running NiFi instance (use tests/run.sh)"]
 async fn flow_import_then_replace_round_trip() {
-    let client = dynamic_logged_in_client().await;
+    let client = logged_in_client().await;
 
     // 1. Export root to get a realistic snapshot to feed back.
     let snapshot = client
@@ -161,11 +119,13 @@ async fn flow_import_then_replace_round_trip() {
         .expect("get_process_group failed");
     let rev = pg.revision.clone().expect("child PG has no revision");
 
-    let mut body = ProcessGroupImportEntity::default();
-    body.disconnected_node_acknowledged = Some(false);
-    body.process_group_revision = Some(rev);
-    body.versioned_flow_snapshot =
-        Some(serde_json::from_value(snapshot.clone()).expect("snapshot not deserializable"));
+    let body = ProcessGroupImportEntity {
+        disconnected_node_acknowledged: Some(false),
+        process_group_revision: Some(rev),
+        versioned_flow_snapshot: Some(
+            serde_json::from_value(snapshot.clone()).expect("snapshot not deserializable"),
+        ),
+    };
     let replaced = client
         .processgroups()
         .replace_process_group(&child_id, &body)
@@ -182,7 +142,7 @@ async fn flow_import_then_replace_round_trip() {
     );
 
     // 4. Exercise the stop-first orchestration via the bulk helpers.
-    bulk::stop_process_group_dynamic(&client, &child_id)
+    bulk::stop_process_group(&client, &child_id)
         .await
         .expect("bulk stop failed");
     let pg2 = client
@@ -191,17 +151,19 @@ async fn flow_import_then_replace_round_trip() {
         .await
         .expect("get_process_group failed");
     let rev2 = pg2.revision.clone().expect("child PG has no revision");
-    let mut body2 = ProcessGroupImportEntity::default();
-    body2.disconnected_node_acknowledged = Some(false);
-    body2.process_group_revision = Some(rev2);
-    body2.versioned_flow_snapshot =
-        Some(serde_json::from_value(snapshot).expect("snapshot not deserializable"));
+    let body2 = ProcessGroupImportEntity {
+        disconnected_node_acknowledged: Some(false),
+        process_group_revision: Some(rev2),
+        versioned_flow_snapshot: Some(
+            serde_json::from_value(snapshot).expect("snapshot not deserializable"),
+        ),
+    };
     client
         .processgroups()
         .replace_process_group(&child_id, &body2)
         .await
         .expect("second replace_process_group failed");
-    bulk::start_process_group_dynamic(&client, &child_id)
+    bulk::start_process_group(&client, &child_id)
         .await
         .expect("bulk start failed");
 
@@ -210,7 +172,7 @@ async fn flow_import_then_replace_round_trip() {
     //    processors which produced flowfiles; stop them and drain the
     //    connections before deletion. Without the drain, NiFi 2.6.0
     //    returns 409 "Queue not empty for <connection-id>".
-    bulk::stop_process_group_dynamic(&client, &child_id)
+    bulk::stop_process_group(&client, &child_id)
         .await
         .expect("bulk stop before delete failed");
     empty_all_queues(&client, &child_id).await;
@@ -224,25 +186,5 @@ async fn flow_import_then_replace_round_trip() {
         .as_ref()
         .and_then(|r| r.version)
         .expect("final PG has no revision");
-    delete_temp_pg(&client, &child_id, final_rev).await;
-}
-
-/// Proves the upload is rejected without `groupName`, regression test
-/// that the Task 5 multipart fields remain required by NiFi.
-#[tokio::test]
-#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
-async fn create_temp_pg_then_cleanup() {
-    let client = dynamic_logged_in_client().await;
-    let (id, _) = create_temp_pg(&client, "flow-portability-cleanup").await;
-    let pg = client
-        .processgroups()
-        .get_process_group(&id)
-        .await
-        .expect("get_process_group failed");
-    let rev = pg
-        .revision
-        .as_ref()
-        .and_then(|r| r.version)
-        .expect("missing revision");
-    delete_temp_pg(&client, &id, rev).await;
+    delete_temp_process_group(&client, &child_id, final_rev).await;
 }

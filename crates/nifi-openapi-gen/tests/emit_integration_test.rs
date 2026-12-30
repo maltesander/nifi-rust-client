@@ -23,18 +23,11 @@ fn enum_coverage_contains_version_info_test() {
         "should reference VersionInfo variant"
     );
     assert!(
-        output.contains("cfg(feature"),
-        "should have feature-gated tests"
+        output.contains("helpers::server_is_at_least"),
+        "should check the server version"
     );
     // The client sends every variant as it is, so there is nothing to reject.
-    assert!(
-        output.contains("_accepted"),
-        "should emit positive acceptance tests"
-    );
-    assert!(
-        !output.contains("UnsupportedEnumVariant"),
-        "should not emit UnsupportedEnumVariant tests"
-    );
+    assert!(output.contains("the value should be accepted"));
 }
 
 #[test]
@@ -48,8 +41,8 @@ fn field_presence_output_is_valid() {
         "TESTABLE_TYPES has entries, so output should not be empty"
     );
     assert!(
-        output.contains("cfg(feature"),
-        "should have version feature gates"
+        output.contains("helpers::server_is_at_least"),
+        "should check the server version"
     );
     assert!(
         output.contains("get_test_processor_entity"),
@@ -90,8 +83,8 @@ fn endpoint_availability_contains_added_endpoints() {
         "should test UnsupportedEndpoint on older versions"
     );
     assert!(
-        output.contains("cfg(feature"),
-        "should have feature-gated tests"
+        output.contains("helpers::server_is_at_least"),
+        "should check the server version"
     );
     assert!(
         output.contains("listen_ports") || output.contains("clear_bulletins"),
@@ -115,8 +108,8 @@ fn query_param_coverage_contains_flow_metrics_strategy() {
         "should reference the flow metrics endpoint"
     );
     assert!(
-        output.contains("cfg(feature"),
-        "should have feature-gated tests"
+        output.contains("helpers::server_is_at_least"),
+        "should check the server version"
     );
     assert!(
         output.contains("UnsupportedQueryParam"),

@@ -1,4 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
 //! Integration tests for the process-group wait helpers against a real NiFi.
 //!
 //! Run via `./tests/run.sh` (these are `#[ignore]`d without a live server).

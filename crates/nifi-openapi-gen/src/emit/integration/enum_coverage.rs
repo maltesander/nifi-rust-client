@@ -1,16 +1,15 @@
 use std::collections::HashSet;
 
-use super::common::call_args;
+use super::common::{call_args, version_test};
 use crate::diff::VersionDiff;
 use crate::parser::ApiSpec;
-use crate::util::{capitalize_first, version_to_feature, wire_to_pascal};
+use crate::util::{capitalize_first, wire_to_pascal};
 
 /// Generates integration tests verifying enum query-param values are accepted
-/// on their origin version.
+/// from their origin version on.
 ///
-/// Dynamic mode has one enum per query param with the variants of all versions,
-/// and sends the chosen variant without checking it against the server version.
-/// So there is nothing to test on older versions.
+/// The client sends a value without checking it against the server version. So
+/// there is nothing to test on older versions.
 ///
 /// Returns `(generated_code, tested_keys)` where tested_keys contains
 /// `"{TypeName}::{Variant}"` strings for each enum value that got tests.
@@ -26,8 +25,6 @@ pub fn emit_enum_coverage_tests(
     let mut tested: HashSet<String> = HashSet::new();
 
     for diff in diffs {
-        let to_feature = version_to_feature(&diff.to);
-
         // Find the "to" spec so we can look up endpoint metadata.
         let to_spec = match all_specs.iter().find(|(v, _)| v == &diff.to) {
             Some((_, spec)) => spec,
@@ -73,34 +70,16 @@ pub fn emit_enum_coverage_tests(
                     let variant_lower = variant.to_lowercase();
                     let base_name = format!("enum_{type_lower}_{variant_lower}");
 
-                    let use_type =
-                        format!("use nifi_rust_client::dynamic::types::{enum_type_name};");
-                    let enum_arg = format!("Some({enum_type_name}::{variant})");
+                    let enum_arg =
+                        format!("Some(nifi_rust_client::types::{enum_type_name}::{variant})");
                     let call_args = call_args(endpoint, Some((&qp.rust_name, &enum_arg)));
-
-                    // Test: accepted on the version that introduced the variant.
-                    let accepted_test = format!(
-                        r#"#[cfg(feature = "{to_feature}")]
-#[tokio::test]
-#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
-async fn {base_name}_accepted() {{
-    {use_type}
-
-    let client = helpers::dynamic_logged_in_client().await;
-    let result = client.{accessor}.{fn_name}({call_args}).await;
-    assert!(result.is_ok(), "expected {enum_type_name}::{variant} to be accepted, got: {{:?}}", result.unwrap_err());
-}}"#,
-                        to_feature = to_feature,
-                        use_type = use_type,
-                        base_name = base_name,
-                        accessor = accessor,
+                    let newer = format!(
+                        "client.{accessor}.{fn_name}({call_args}).await\
+                         .expect(\"the value should be accepted\");",
                         fn_name = endpoint.fn_name,
-                        call_args = call_args,
-                        enum_type_name = enum_type_name,
-                        variant = variant,
                     );
-
-                    tests.push(accepted_test);
+                    let older = "// The client does not check values.";
+                    tests.push(version_test(&base_name, &diff.to, &newer, older));
                     tested.insert(format!("{enum_type_name}::{variant}"));
                 }
             }

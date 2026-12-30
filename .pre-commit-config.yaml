@@ -26,8 +26,8 @@ repos:
   - repo: local
     # Fast hooks (pre-commit): fmt, clippy, deny, msrv, generator-check.
     # Heavy hooks (pre-push / pre-merge-commit): test, rustdoc.
-    # The static client needs its own `-p nifi-rust-client` run. In a workspace
-    # build, nifictl turns on the `dynamic` feature for it.
+    # The client also has to work without the newer API. This needs its own
+    # `-p nifi-rust-client` run, because nifictl enables the default features.
     hooks:
       - id: cargo-rustfmt
         name: cargo-rustfmt
@@ -40,7 +40,7 @@ repos:
       - id: cargo-clippy
         name: cargo-clippy
         language: system
-        entry: bash -c 'cargo clippy --workspace --all-targets --exclude nifi-integration-tests -- -D warnings && cargo clippy -p nifi-rust-client --all-targets -- -D warnings && cargo clippy -p nifi-integration-tests --all-targets -- -D warnings'
+        entry: bash -c 'cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo clippy -p nifi-rust-client --all-targets --no-default-features -- -D warnings'
         stages: [pre-commit, pre-merge-commit]
         pass_filenames: false
         files: \.rs$
@@ -48,7 +48,7 @@ repos:
       - id: cargo-rustdoc
         name: cargo-rustdoc
         language: system
-        entry: bash -c 'RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude nifi-integration-tests --no-deps'
+        entry: bash -c 'RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps'
         stages: [pre-push, pre-merge-commit]
         pass_filenames: false
         files: \.rs$
@@ -64,7 +64,7 @@ repos:
       - id: cargo-msrv-check
         name: cargo-msrv-check
         language: system
-        entry: cargo +1.88.0 check --workspace --exclude nifi-integration-tests
+        entry: cargo +1.88.0 check --workspace --all-features
         stages: [pre-commit, pre-merge-commit]
         pass_filenames: false
         files: \.rs$|Cargo\.(toml|lock)
@@ -72,7 +72,7 @@ repos:
       - id: cargo-test
         name: cargo-test
         language: system
-        entry: bash -c 'cargo test --workspace --exclude nifi-integration-tests && cargo test -p nifi-rust-client && cargo test -p nifi-integration-tests'
+        entry: bash -c 'cargo test --workspace --all-features && cargo test -p nifi-rust-client --no-default-features && cargo test -p nifi-rust-client --no-default-features --features nifi-2-9-0'
         stages: [pre-push, pre-merge-commit]
         pass_filenames: false
         files: \.rs$|Cargo\.(toml|lock)
@@ -83,4 +83,4 @@ repos:
         entry: cargo run -p nifi-openapi-gen -- --check
         stages: [pre-commit, pre-merge-commit]
         pass_filenames: false
-        files: ^(crates/nifi-openapi-gen/(specs|src)/|crates/nifi-rust-client/(README\.md|Cargo\.toml|src/lib\.rs)$|tests/(Cargo\.toml|COVERAGE\.md|docker-compose\.yml)$|README\.md$|NIFI_API_CHANGES\.md$)
+        files: ^(crates/nifi-openapi-gen/(specs|src)/|crates/nifi-rust-client/(README\.md|Cargo\.toml|src/lib\.rs)$|tests/(COVERAGE\.md|docker-compose\.yml)$|README\.md$|NIFI_API_CHANGES\.md$)

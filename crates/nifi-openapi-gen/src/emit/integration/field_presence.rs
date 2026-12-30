@@ -1,8 +1,8 @@
-use super::common::older_versions_cfg;
+use super::common::version_test;
 use super::overrides::lookup_field_presence_override;
 use crate::diff::VersionDiff;
 use crate::parser::ApiSpec;
-use crate::util::{camel_to_snake, version_to_feature};
+use crate::util::camel_to_snake;
 
 /// Mapping of type names to integration test fetch expressions.
 /// Each entry: (type_name, fetch_expr, field_access_prefix)
@@ -34,7 +34,7 @@ pub fn tested_type_names() -> Vec<&'static str> {
 }
 
 /// Generates integration tests verifying fields added in a version are `Some`
-/// on that version and `None` on older versions.
+/// from that version on and `None` on older versions.
 pub fn emit_field_presence_tests(all_specs: &[(String, ApiSpec)], diffs: &[VersionDiff]) -> String {
     if all_specs.is_empty() || diffs.is_empty() {
         return String::new();
@@ -43,10 +43,6 @@ pub fn emit_field_presence_tests(all_specs: &[(String, ApiSpec)], diffs: &[Versi
     let mut tests: Vec<String> = Vec::new();
 
     for diff in diffs {
-        let to_feature = version_to_feature(&diff.to);
-
-        let negative_cfg = older_versions_cfg(all_specs, &diff.to);
-
         for tc in &diff.types.changed {
             if tc.added_fields.is_empty() {
                 continue;
@@ -60,54 +56,22 @@ pub fn emit_field_presence_tests(all_specs: &[(String, ApiSpec)], diffs: &[Versi
 
             for field in &tc.added_fields {
                 let snake_field = camel_to_snake(field);
-                let test_base = format!("field_{}_{}", tc.name.to_lowercase(), snake_field);
-
-                // Check whether this field is overridden as conditional-by-design.
-                let override_entry = lookup_field_presence_override(&tc.name, &snake_field);
-
-                // Positive: field is Some on the version that added it, unless overridden.
-                if let Some(ov) = override_entry {
-                    tests.push(format!(
-                        "// positive test for `{type_name}.{field_name}` skipped by overrides\n\
-                         // reason: {reason}\n",
-                        type_name = tc.name,
-                        field_name = snake_field,
-                        reason = ov.reason,
-                    ));
-                } else {
-                    tests.push(format!(
-                        r#"#[cfg(feature = "{to_feature}")]
-#[tokio::test]
-#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
-async fn {test_base}_present() {{
-    let client = helpers::dynamic_logged_in_client().await;
-    let item = {fetch_expr};
-    assert!(
-        {field_prefix}{snake_field}.is_some(),
-        "expected {snake_field} to be Some on version {to_ver}"
-    );
-}}
-"#,
-                        to_ver = diff.to,
-                    ));
-                }
-
-                // Negative: field is None on older versions
-                tests.push(format!(
-                    r#"#[cfg({negative_cfg})]
-#[tokio::test]
-#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
-async fn {test_base}_absent() {{
-    let client = helpers::dynamic_logged_in_client().await;
-    let item = {fetch_expr};
-    assert!(
-        {field_prefix}{snake_field}.is_none(),
-        "expected {snake_field} to be None on version older than {to_ver}"
-    );
-}}
-"#,
-                    to_ver = diff.to,
-                ));
+                let name = format!("field_{}_{}", tc.name.to_lowercase(), snake_field);
+                let newer = match lookup_field_presence_override(&tc.name, &snake_field) {
+                    Some(ov) => format!(
+                        "// Not checked, see the overrides in the generator: {}",
+                        ov.reason
+                    ),
+                    None => format!(
+                        "let item = {fetch_expr};\n        \
+                         assert!({field_prefix}{snake_field}.is_some());"
+                    ),
+                };
+                let older = format!(
+                    "let item = {fetch_expr};\n        \
+                     assert!({field_prefix}{snake_field}.is_none());"
+                );
+                tests.push(version_test(&name, &diff.to, &newer, &older));
             }
         }
     }
@@ -194,44 +158,11 @@ mod tests {
             },
         }];
         let result = emit_field_presence_tests(&specs, &diffs);
-        assert!(result.contains("field_processorentity_physical_state_present"));
-        assert!(result.contains("field_processorentity_physical_state_absent"));
-        assert!(result.contains("#[cfg(feature = \"nifi-2-7-2\")]"));
-    }
-
-    #[test]
-    fn cumulative_gating_excludes_later_versions() {
-        let specs = vec![
-            ("2.6.0".to_string(), empty_spec()),
-            ("2.7.2".to_string(), empty_spec()),
-            ("2.8.0".to_string(), empty_spec()),
-        ];
-        let diffs = vec![VersionDiff {
-            from: "2.6.0".to_string(),
-            to: "2.7.2".to_string(),
-            endpoints: EndpointDiff {
-                added: vec![],
-                removed: vec![],
-                changed: vec![],
-            },
-            types: TypesDiff {
-                added: vec![],
-                removed: vec![],
-                changed: vec![TypeChanges {
-                    name: "ProcessorEntity".to_string(),
-                    added_fields: vec!["physicalState".to_string()],
-                    removed_fields: vec![],
-                    changed_fields: vec![],
-                    added_variants: vec![],
-                    removed_variants: vec![],
-                }],
-            },
-        }];
-        let result = emit_field_presence_tests(&specs, &diffs);
-        assert!(
-            result.contains("not(any(feature = \"nifi-2-7-2\", feature = \"nifi-2-8-0\"))"),
-            "negative test should exclude 2.7.2 AND 2.8.0, got:\n{result}"
-        );
+        assert!(result.contains("fn field_processorentity_physical_state("));
+        assert!(result.contains("(2, 7)"));
+        let (newer, older) = result.split_once("} else {").unwrap();
+        assert!(newer.contains("item.physical_state.is_some()"), "{newer}");
+        assert!(older.contains("item.physical_state.is_none()"), "{older}");
     }
 
     #[test]
@@ -269,17 +200,12 @@ mod tests {
             },
         }];
         let result = emit_field_presence_tests(&specs, &diffs);
+        let (newer, older) = result.split_once("} else {").unwrap();
         assert!(
-            !result.contains("field_provenanceeventdto_connector_id_present"),
-            "positive test must be skipped for overridden field, got:\n{result}"
+            newer.contains("// Not checked, see the overrides"),
+            "{newer}"
         );
-        assert!(
-            result.contains("field_provenanceeventdto_connector_id_absent"),
-            "negative test must still be emitted, got:\n{result}"
-        );
-        assert!(
-            result.contains("skipped by overrides"),
-            "generated file should explain why, got:\n{result}"
-        );
+        assert!(!newer.contains("assert!"), "{newer}");
+        assert!(older.contains("item.connector_id.is_none()"), "{older}");
     }
 }

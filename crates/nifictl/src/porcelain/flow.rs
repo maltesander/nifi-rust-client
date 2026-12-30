@@ -205,7 +205,6 @@ async fn replace_contents(
         ))
     })?;
 
-    // The type is `#[non_exhaustive]`, so it has no struct literal here.
     let body = ProcessGroupImportEntity {
         disconnected_node_acknowledged: Some(false),
         process_group_revision: Some(revision),

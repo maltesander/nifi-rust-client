@@ -1,18 +1,21 @@
-use crate::parser::{ApiSpec, Endpoint, MultipartFieldType, QueryParamType, RequestBodyKind};
-use crate::util::version_to_feature;
+use crate::parser::{Endpoint, MultipartFieldType, QueryParamType, RequestBodyKind};
 
-/// `cfg` expression that is true on every version older than `version`.
-pub(super) fn older_versions_cfg(all_specs: &[(String, ApiSpec)], version: &str) -> String {
-    let features: Vec<String> = all_specs
-        .iter()
-        .map(|(v, _)| v)
-        .skip_while(|v| *v != version)
-        .map(|v| format!("feature = \"{}\"", version_to_feature(v)))
-        .collect();
-    match features.as_slice() {
-        [only] => format!("not({only})"),
-        many => format!("not(any({}))", many.join(", ")),
-    }
+/// A test that runs `newer` on servers of `version` or later and `older` on earlier
+/// ones. Both are statements that may use `client`.
+pub(super) fn version_test(name: &str, version: &str, newer: &str, older: &str) -> String {
+    let version = crate::emit::client::major_minor(version);
+    format!(
+        r#"#[tokio::test]
+#[ignore = "requires a running NiFi instance (use tests/run.sh)"]
+async fn {name}() {{
+    let client = helpers::logged_in_client().await;
+    if helpers::server_is_at_least(&client, {version}).await {{
+        {newer}
+    }} else {{
+        {older}
+    }}
+}}"#
+    )
 }
 
 /// Arguments for calling the generated method of `endpoint`, in signature order:
@@ -118,20 +121,15 @@ mod tests {
     }
 
     #[test]
-    fn older_versions_cfg_excludes_the_version_and_all_later_ones() {
-        let empty = || ApiSpec {
-            tags: vec![],
-            all_types: vec![],
-        };
-        let specs = ["2.8.0", "2.9.0", "2.10.0"].map(|v| (v.to_string(), empty()));
-        assert_eq!(
-            older_versions_cfg(&specs, "2.10.0"),
-            "not(feature = \"nifi-2-10-0\")"
+    fn version_test_has_a_branch_for_newer_and_older_servers() {
+        let test = version_test("name", "2.10.0", "newer();", "older();");
+        assert!(test.contains("async fn name()"), "{test}");
+        let (newer, older) = test.split_once("} else {").unwrap();
+        assert!(
+            newer.contains("(2, 10)") && newer.contains("newer();"),
+            "{test}"
         );
-        assert_eq!(
-            older_versions_cfg(&specs, "2.9.0"),
-            "not(any(feature = \"nifi-2-9-0\", feature = \"nifi-2-10-0\"))"
-        );
+        assert!(older.contains("older();"), "{test}");
     }
 
     #[test]

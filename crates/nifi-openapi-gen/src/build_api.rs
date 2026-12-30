@@ -81,10 +81,10 @@ pub fn generate_integration_tests(specs_dir: &Path, out_dir: &Path, config: &Gen
     let (param_tests, _) = crate::emit_query_param_coverage_tests(&all_parsed, &diffs);
 
     for (filename, content) in [
-        ("dynamic_enum_coverage.rs", enum_tests),
-        ("dynamic_endpoint_availability.rs", endpoint_tests),
-        ("dynamic_field_presence.rs", field_tests),
-        ("dynamic_query_param_coverage.rs", param_tests),
+        ("enum_coverage.rs", enum_tests),
+        ("endpoint_availability.rs", endpoint_tests),
+        ("field_presence.rs", field_tests),
+        ("query_param_coverage.rs", param_tests),
     ] {
         write_generated(&out_dir.join(filename), &with_header(&content));
     }

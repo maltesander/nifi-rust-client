@@ -20,7 +20,7 @@ for arg in "$@"; do
         --help|-h)
             echo "Usage: $0 [--nifi-version=X.Y.Z] [--skip-cleanup]"
             echo ""
-            echo "Starts NiFi in Docker, runs the static, dynamic and nifictl tests, and stops NiFi."
+            echo "Starts NiFi in Docker, runs the client and nifictl tests, and stops NiFi."
             echo ""
             echo "Options:"
             echo "  --nifi-version=X.Y.Z  NiFi version to test (default: $NIFI_VERSION)"
@@ -32,7 +32,6 @@ for arg in "$@"; do
 done
 
 NIFI_IMAGE_TAG="$NIFI_VERSION"
-NIFI_FEATURE="nifi-$(echo "$NIFI_VERSION" | tr '.' '-')"
 
 cleanup() {
     if [[ "$SKIP_CLEANUP" == "false" ]]; then
@@ -83,16 +82,19 @@ stop_nifi() {
     docker compose -f "$COMPOSE_FILE" down
 }
 
+# Runs the given test files.
 run_tests() {
-    local mode="$1" features="$2"
+    local targets=()
+    for name in "$@"; do
+        targets+=(--test "$name")
+    done
     echo ""
-    echo "--- Running integration tests ($mode, features=$features)..."
+    echo "--- Running $# test files..."
     NIFI_URL="$NIFI_URL" \
     NIFI_USERNAME="$NIFI_USERNAME" \
     NIFI_PASSWORD="$NIFI_PASSWORD" \
     NIFI_CA_CERT_PATH="$CERTS_DIR/ca.crt" \
-        cargo test -p nifi-integration-tests --no-default-features --features "$features" \
-        -- --ignored --nocapture
+        cargo test -p nifi-integration-tests "${targets[@]}" -- --ignored --nocapture
 }
 
 check_nifictl() {
@@ -115,18 +117,25 @@ else
     "$SCRIPT_DIR/scripts/generate-certs.sh"
 fi
 
-# ── Phase 1: Static tests ───────────────────────────────────────────────────
+# ── Phase 1: All tests except those for the version differences ──────────────
 
-start_nifi "static tests"
-run_tests "static" "$NIFI_FEATURE"
+general_tests=()
+for file in "$SCRIPT_DIR"/tests/*.rs; do
+    name="$(basename "$file" .rs)"
+    case "$name" in
+        helpers | version_differences) ;;
+        *) general_tests+=("$name") ;;
+    esac
+done
+start_nifi "general tests"
+run_tests "${general_tests[@]}"
 
-# ── Phase 2: Dynamic tests on a fresh NiFi instance ─────────────────────────
-# A separate NiFi instance avoids provenance index interference between the
-# static provenance test and the dynamic field-presence test.
+# ── Phase 2: Version differences and nifictl on a fresh NiFi ─────────────────
+# The provenance events of phase 1 would get in the way.
 
 stop_nifi
-start_nifi "dynamic tests"
-run_tests "dynamic" "$NIFI_FEATURE,dynamic"
+start_nifi "version differences"
+run_tests version_differences
 check_nifictl
 
 echo ""

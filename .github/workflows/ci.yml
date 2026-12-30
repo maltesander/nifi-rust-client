@@ -39,15 +39,11 @@ jobs:
       matrix:
         include:
           - name: workspace
-            args: "--workspace --all-targets --all-features --exclude nifi-integration-tests -- -D warnings"
-          - name: integration
-            args: "-p nifi-integration-tests --all-targets -- -D warnings"
-          # Static mode must be built with -p. A workspace build includes nifictl,
-          # which turns on the `dynamic` feature and disables the static tests.
-          - name: static, latest NiFi
-            args: "-p nifi-rust-client --all-targets -- -D warnings"
-          - name: static, oldest NiFi
-            args: "-p nifi-rust-client --no-default-features --features nifi-2-6-0 -- -D warnings"
+            args: "--workspace --all-targets --all-features -- -D warnings"
+          # Newer API is left out without its feature. This needs -p, because
+          # nifictl enables the default features.
+          - name: client, oldest API
+            args: "-p nifi-rust-client --all-targets --no-default-features -- -D warnings"
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
@@ -64,13 +60,11 @@ jobs:
       matrix:
         include:
           - name: workspace
-            args: "--workspace --all-features --exclude nifi-integration-tests"
-          - name: integration
-            args: "-p nifi-integration-tests"
-          # See the comment on the static entries in the clippy job.
-          - name: static, latest NiFi
-            args: "-p nifi-rust-client"
-          - name: static, older NiFi
+            args: "--workspace --all-features"
+          # See the comment in the clippy job.
+          - name: client, oldest API
+            args: "-p nifi-rust-client --no-default-features"
+          - name: client, NiFi 2.9 API
             args: "-p nifi-rust-client --no-default-features --features nifi-2-9-0"
     steps:
       - uses: actions/checkout@v7
@@ -94,7 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
-      - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --exclude nifi-integration-tests --no-deps
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 
   msrv:
     name: MSRV check (Rust ${{ matrix.rust }})
@@ -110,10 +104,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           toolchain: ${{ matrix.rust }}
-      - name: cargo check (default features)
-        run: cargo check --workspace --exclude nifi-integration-tests
-      - name: cargo check (all features)
-        run: cargo check --workspace --all-features --exclude nifi-integration-tests
+      - run: cargo check --workspace --all-features
 
   deny:
     name: Dependency audit
