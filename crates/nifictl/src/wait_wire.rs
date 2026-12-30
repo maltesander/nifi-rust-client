@@ -18,7 +18,9 @@ use crate::output::CliOutput;
 
 /// Parse a `--wait-timeout` argument like `"30s"`, `"2m"`, `"1500ms"`.
 pub fn parse_wait_timeout(raw: &str) -> Result<Duration, CliError> {
-    humantime::parse_duration(raw)
+    // `Duration::try_from` rejects negative values, which jiff itself accepts.
+    raw.parse::<jiff::SignedDuration>()
+        .and_then(Duration::try_from)
         .map_err(|e| CliError::User(format!("invalid --wait-timeout '{raw}': {e}")))
 }
 
@@ -311,6 +313,7 @@ mod tests {
 
     #[test]
     fn rejects_empty_string() {
+        assert!(parse_wait_timeout("-30s").is_err());
         let err = parse_wait_timeout("").unwrap_err();
         match err {
             CliError::User(msg) => assert!(msg.contains("invalid --wait-timeout")),

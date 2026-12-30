@@ -14,7 +14,7 @@ base64.workspace = true
 clap = { workspace = true }
 clap_complete.workspace = true
 comfy-table.workspace = true
-humantime.workspace = true
+jiff.workspace = true
 nifi-rust-client = { path = "../nifi-rust-client", version = "0.17.0", features = ["dynamic"] }
 rpassword.workspace = true
 serde = { workspace = true }
