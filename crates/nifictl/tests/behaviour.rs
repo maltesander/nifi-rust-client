@@ -516,6 +516,26 @@ async fn delete_context_removes_its_cached_token() {
     assert!(!token_file.exists());
 }
 
+#[tokio::test]
+async fn wrong_password_gets_a_hint() {
+    let server = nifi().await;
+    Mock::given(path("/nifi-api/access/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("bad credentials"))
+        .mount(&server)
+        .await;
+    let output = nifictl()
+        .args(["--url", &server.uri()])
+        .args(["--username", "admin", "--password", "no", "login"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("hint: check the username and password"),
+        "{}",
+        stderr(&output)
+    );
+}
+
 // ── Config lookup ──────────────────────────────────────────────────────────
 
 #[test]
