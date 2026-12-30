@@ -6,13 +6,13 @@ header = """
 
 Changes to `nifi-rust-client`, `nifictl` and `nifi-openapi-gen`, which share one version since
 0.18.0. This file is generated from the commit messages, so do not edit it by hand.
-
 """
 body = """
-{% set repo = "https://github.com/maltesander/nifi-rust-client" -%}
+{%- set repo = "https://github.com/maltesander/nifi-rust-client" -%}
 ## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
 
-[All changes since {{ previous.version }}]({{ repo }}/compare/{{ previous.version }}...{{ version }})
+[Upgrade notes]({{ repo }}/blob/{{ version }}/UPGRADING.md) and
+[all changes since {{ previous.version }}]({{ repo }}/compare/{{ previous.version }}...{{ version }})
 {% for group, commits in commits | group_by(attribute="group") %}
 ### {{ group | striptags | trim }}
 
@@ -20,9 +20,9 @@ body = """
 - {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | upper_first | trim }} \
 ([{{ commit.id | truncate(length=7, end="") }}]({{ repo }}/commit/{{ commit.id }}))
 {% endfor -%}
-{% endfor %}
+{% endfor -%}
 """
-trim = true
+trim = false
 
 [git]
 conventional_commits = true
