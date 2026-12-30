@@ -106,7 +106,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           awk -v heading="## [$version]" '
             index($0, heading) == 1 { found = 1; next }
-            /^## \[/ { found = 0 }
+            /^## / { found = 0 }
             found
           ' CHANGELOG.md > release_notes.md
 
