@@ -1,5 +1,5 @@
 use crate::content_type::ResponseBodyKind;
-use crate::parser::{Endpoint, FieldType, RequestBodyKind};
+use crate::parser::{Endpoint, FieldType};
 use crate::util::pascal_case;
 
 /// Rust return type for an endpoint, based on its `response_kind`.
@@ -51,30 +51,6 @@ pub(crate) fn response_stream_return_type(types_prefix: &str) -> String {
         "crate::BytesStream".into()
     } else {
         format!("{types_prefix}::BytesStream")
-    }
-}
-
-/// Body parameter signature fragment for non-JSON request bodies.
-///
-/// Returns the static `, name: type` fragment (including the leading `, `) that
-/// gets appended to a generated function signature, or an empty string for body
-/// kinds that don't contribute fixed parameters:
-///
-/// - `OctetStream` → `", filename: Option<&str>, data: Vec<u8>"`
-/// - `Multipart`   → `", filename: &str, data: Vec<u8>"`
-/// - `Json`        → `""` (the JSON type name is per-endpoint; callers build
-///   the `", body: &...::types::{req_type}"` fragment themselves)
-/// - `Wildcard | FormEncoded | None` → `""`
-pub(crate) fn body_kind_signature(body_kind: Option<&RequestBodyKind>) -> &'static str {
-    match body_kind {
-        // OctetStream: only the raw bytes; any Filename header is emitted via
-        // header_params (B.7) and no longer appears here.
-        Some(RequestBodyKind::OctetStream) => ", data: Vec<u8>",
-        Some(RequestBodyKind::Multipart) => ", filename: &str, data: Vec<u8>",
-        Some(RequestBodyKind::Json)
-        | Some(RequestBodyKind::Wildcard)
-        | Some(RequestBodyKind::FormEncoded)
-        | None => "",
     }
 }
 
@@ -308,36 +284,6 @@ mod tests {
         let mut out = String::new();
         emit_doc_comment(&mut out, "Before\n\nAfter", "");
         assert_eq!(out, "/// Before\n///\n/// After\n");
-    }
-
-    #[test]
-    fn body_kind_signature_octet_stream() {
-        // filename is now emitted via header_params (B.7); OctetStream only contributes data.
-        assert_eq!(
-            body_kind_signature(Some(&RequestBodyKind::OctetStream)),
-            ", data: Vec<u8>"
-        );
-    }
-
-    #[test]
-    fn body_kind_signature_multipart() {
-        assert_eq!(
-            body_kind_signature(Some(&RequestBodyKind::Multipart)),
-            ", filename: &str, data: Vec<u8>"
-        );
-    }
-
-    #[test]
-    fn body_kind_signature_json_is_empty() {
-        // JSON body type names are per-endpoint and built by callers.
-        assert_eq!(body_kind_signature(Some(&RequestBodyKind::Json)), "");
-    }
-
-    #[test]
-    fn body_kind_signature_no_contribution() {
-        assert_eq!(body_kind_signature(None), "");
-        assert_eq!(body_kind_signature(Some(&RequestBodyKind::Wildcard)), "");
-        assert_eq!(body_kind_signature(Some(&RequestBodyKind::FormEncoded)), "");
     }
 
     #[test]

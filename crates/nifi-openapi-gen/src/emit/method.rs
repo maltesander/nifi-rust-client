@@ -92,6 +92,16 @@ pub enum EmitMode<'a> {
     Dynamic(DynamicMethodCtx<'a>),
 }
 
+impl EmitMode<'_> {
+    /// Module path of the DTOs the emitted code refers to.
+    fn types_path(&self) -> &'static str {
+        match self {
+            EmitMode::Static => "crate::types",
+            EmitMode::Dynamic(_) => "crate::dynamic::types",
+        }
+    }
+}
+
 /// Whether this endpoint should also be emitted in a streaming variant.
 /// True iff the response body is a raw byte payload.
 pub fn endpoint_has_stream_variant(ep: &Endpoint) -> bool {
@@ -165,36 +175,17 @@ fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &m
         .collect();
 
     use crate::parser::RequestBodyKind;
-    // For static: DELETE endpoints never send a body — ignore body_kind for
-    // signature generation. For dynamic: body args appear on every method
-    // (including DELETE) to preserve existing generator output; `data`
-    // becomes an unused argument for DELETE methods, silenced by the
-    // struct-level `unused_variables` lint.
-    let body_arg = match mode {
-        EmitMode::Static => {
-            if ep.method == HttpMethod::Delete {
-                String::new()
-            } else if let Some(RequestBodyKind::Json) = &ep.body_kind {
-                let ty = ep.request_type.as_deref().unwrap_or("serde_json::Value");
-                format!(", body: &crate::types::{ty}")
-            } else if let Some(RequestBodyKind::Multipart) = &ep.body_kind {
-                multipart_body_signature(&ep.multipart_fields)
-            } else {
-                crate::emit::common::body_kind_signature(ep.body_kind.as_ref()).to_string()
-            }
-        }
-        EmitMode::Dynamic(_) => match &ep.body_kind {
-            Some(RequestBodyKind::Json) => {
-                if let Some(rt) = &ep.request_type {
-                    format!(", body: &crate::dynamic::types::{rt}")
-                } else {
-                    String::new()
-                }
-            }
-            Some(RequestBodyKind::OctetStream) => ", data: Vec<u8>".to_string(),
-            Some(RequestBodyKind::Multipart) => multipart_body_signature(&ep.multipart_fields),
-            _ => String::new(),
+    // No DELETE helper sends a body. Dynamic mode still takes the argument
+    // because removing it would change published method signatures.
+    let body_arg = match (&ep.body_kind, mode) {
+        (_, EmitMode::Static) if ep.method == HttpMethod::Delete => String::new(),
+        (Some(RequestBodyKind::Json), _) => match &ep.request_type {
+            Some(ty) => format!(", body: &{}::{ty}", mode.types_path()),
+            None => ", body: &serde_json::Value".to_string(),
         },
+        (Some(RequestBodyKind::OctetStream), _) => ", data: Vec<u8>".to_string(),
+        (Some(RequestBodyKind::Multipart), _) => multipart_body_signature(&ep.multipart_fields),
+        (Some(RequestBodyKind::Wildcard | RequestBodyKind::FormEncoded) | None, _) => String::new(),
     };
 
     let query_param_args: String = ep
@@ -217,10 +208,11 @@ fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &m
         .header_params
         .iter()
         .map(|hp| {
+            let name = escape_keyword(&hp.rust_name);
             if hp.required {
-                format!(", {}: &str", hp.rust_name)
+                format!(", {name}: &str")
             } else {
-                format!(", {}: Option<&str>", hp.rust_name)
+                format!(", {name}: Option<&str>")
             }
         })
         .collect();
@@ -241,7 +233,7 @@ fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &m
             out.push_str(&emit_method_body_static(ep, stream));
         }
         EmitMode::Dynamic(ctx) => {
-            emit_method_body_dynamic(ep, ctx, stream, out);
+            emit_method_body_dynamic(ep, ctx, mode, stream, out);
         }
     }
 
@@ -424,7 +416,7 @@ fn emit_headers_setup(ep: &Endpoint, indent: &str) -> (String, String) {
         let pairs: Vec<String> = ep
             .header_params
             .iter()
-            .map(|h| format!("(\"{}\", {})", h.name, h.rust_name))
+            .map(|h| format!("(\"{}\", {})", h.name, escape_keyword(&h.rust_name)))
             .collect();
         return (String::new(), format!("&[{}]", pairs.join(", ")));
     }
@@ -434,15 +426,16 @@ fn emit_headers_setup(ep: &Endpoint, indent: &str) -> (String, String) {
         "{indent}let mut __headers: Vec<(&str, &str)> = Vec::new();\n"
     ));
     for hp in &ep.header_params {
+        let rust_name = escape_keyword(&hp.rust_name);
         if hp.required {
             prelude.push_str(&format!(
                 "{indent}__headers.push((\"{}\", {}));\n",
-                hp.name, hp.rust_name
+                hp.name, rust_name
             ));
         } else {
             prelude.push_str(&format!(
                 "{indent}if let Some(v) = {} {{\n{indent}    __headers.push((\"{}\", v));\n{indent}}}\n",
-                hp.rust_name, hp.name
+                rust_name, hp.name
             ));
         }
     }
@@ -485,334 +478,190 @@ fn emit_method_body_static(ep: &Endpoint, stream: bool) -> String {
         format!("&format!(\"{positional_path}\", {})", args.join(", "))
     };
 
-    let has_inner = ep.response_inner.is_some();
-    let inner_field = ep.response_field.as_deref().unwrap_or("");
-
-    // If no query params, use the existing simple helpers.
-    if ep.query_params.is_empty() {
-        return emit_simple_method_body_static(ep, &path_expr, has_inner, inner_field, stream);
-    }
-
-    // Build query vec construction code.
-    let mut query_lines: Vec<String> =
-        vec!["        let mut query: Vec<(&str, String)> = vec![];".to_string()];
-    for qp in &ep.query_params {
-        let rust_name = escape_keyword(&qp.rust_name);
-        if qp.required {
-            query_lines.push(format!(
-                "        query.push((\"{name}\", {rust_name}.to_string()));",
-                name = qp.name
-            ));
-        } else {
-            query_lines.push(format!(
-                "        if let Some(v) = {rust_name} {{ query.push((\"{name}\", v.to_string())); }}",
-                name = qp.name
-            ));
+    let mut out = String::new();
+    if !ep.query_params.is_empty() {
+        out.push_str("        let mut query: Vec<(&str, String)> = vec![];\n");
+        for qp in &ep.query_params {
+            let rust_name = escape_keyword(&qp.rust_name);
+            let name = &qp.name;
+            if qp.required {
+                out.push_str(&format!(
+                    "        query.push((\"{name}\", {rust_name}.to_string()));\n"
+                ));
+            } else {
+                out.push_str(&format!(
+                    "        if let Some(v) = {rust_name} {{ query.push((\"{name}\", v.to_string())); }}\n"
+                ));
+            }
         }
     }
-    let query_setup = query_lines.join("\n");
-
     let (headers_prelude, header_arg) = emit_headers_setup(ep, "        ");
-    let setup = if headers_prelude.is_empty() {
-        query_setup
-    } else {
-        format!("{query_setup}\n{headers_prelude}")
-    };
-
-    let entity_ty = ep.response_type.as_deref().unwrap_or("_");
-
-    use crate::content_type::ResponseBodyKind;
-    match ep.method {
-        HttpMethod::Get => match &ep.response_kind {
-            ResponseBodyKind::Json { .. } => {
-                if has_inner {
-                    format!(
-                        "{setup}\n        let e: crate::types::{entity_ty} = self.client.get_with_query({path_expr}, {header_arg}, &query).await?;\n        Ok(e.{inner_field}.unwrap_or_default())\n"
-                    )
-                } else {
-                    // Both schema-typed and schemaless JSON use the same helper;
-                    // schemaless falls back to `serde_json::Value` via the return type.
-                    format!(
-                        "{setup}\n        self.client.get_with_query({path_expr}, {header_arg}, &query).await\n"
-                    )
-                }
-            }
-            ResponseBodyKind::OctetStream | ResponseBodyKind::Wildcard => {
-                let helper = if stream {
-                    "get_bytes_stream_with_query"
-                } else {
-                    "get_bytes_with_query"
-                };
-                format!(
-                    "{setup}\n        self.client.{helper}({path_expr}, {header_arg}, &query).await\n"
-                )
-            }
-            ResponseBodyKind::Text | ResponseBodyKind::Xml => {
-                // AGENTS.md "Strict parsing" pins that unknown shapes
-                // must fail at codegen time, not runtime. If a future
-                // spec adds a text/xml GET with query params, this
-                // panic names what to wire up.
-                panic!(
-                    "text/xml GET with query params not implemented for {} ({}). \
-                     Add a GET helper variant to client.rs (e.g. get_text_with_query) \
-                     and an arm here that delegates to it.",
-                    ep.fn_name, ep.path
-                );
-            }
-            ResponseBodyKind::Empty => {
-                format!(
-                    "{setup}\n        self.client.get_void_with_query({path_expr}, {header_arg}, &query).await\n"
-                )
-            }
-        },
-        HttpMethod::Delete => {
-            if has_inner {
-                format!(
-                    "{setup}\n        let e: crate::types::{entity_ty} = self.client.delete_returning_with_query({path_expr}, {header_arg}, &query).await?;\n        Ok(e.{inner_field}.unwrap_or_default())\n"
-                )
-            } else if ep.response_type.is_some() {
-                format!(
-                    "{setup}\n        self.client.delete_returning_with_query({path_expr}, {header_arg}, &query).await\n"
-                )
-            } else {
-                format!(
-                    "{setup}\n        self.client.delete_with_query({path_expr}, {header_arg}, &query).await\n"
-                )
-            }
-        }
-        HttpMethod::Post => {
-            use crate::parser::RequestBodyKind;
-            let body_expr = match &ep.body_kind {
-                Some(RequestBodyKind::Json) => "body",
-                Some(
-                    RequestBodyKind::OctetStream
-                    | RequestBodyKind::Multipart
-                    | RequestBodyKind::Wildcard
-                    | RequestBodyKind::FormEncoded,
-                )
-                | None => "&serde_json::json!({})",
-            };
-            if has_inner {
-                format!(
-                    "{setup}\n        let e: crate::types::{entity_ty} = self.client.post_with_query({path_expr}, {header_arg}, {body_expr}, &query).await?;\n        Ok(e.{inner_field}.unwrap_or_default())\n"
-                )
-            } else if ep.response_type.is_some() {
-                format!(
-                    "{setup}\n        self.client.post_with_query({path_expr}, {header_arg}, {body_expr}, &query).await\n"
-                )
-            } else {
-                format!(
-                    "{setup}\n        self.client.post_void_with_query({path_expr}, {header_arg}, {body_expr}, &query).await\n"
-                )
-            }
-        }
-        HttpMethod::Put => {
-            // No PUT endpoints with query params in the current spec.
-            // Fall back to the simple helpers.
-            emit_simple_method_body_static(ep, &path_expr, has_inner, inner_field, stream)
-        }
-    }
+    out.push_str(&headers_prelude);
+    out.push_str(&multipart_fields_preamble(&ep.multipart_fields, "        "));
+    emit_call(
+        &mut out,
+        ep,
+        &EmitMode::Static,
+        &path_expr,
+        &header_arg,
+        stream,
+    );
+    out
 }
 
-/// The original emit_method_body logic, used when there are no query params.
-fn emit_simple_method_body_static(
-    ep: &Endpoint,
-    path_expr: &str,
-    has_inner: bool,
-    inner_field: &str,
-    stream: bool,
-) -> String {
-    use crate::content_type::ResponseBodyKind;
-    let entity_ty = ep.response_type.as_deref().unwrap_or("_");
-    let (headers_prelude, header_arg) = emit_headers_setup(ep, "        ");
-    match ep.method {
-        HttpMethod::Get => match &ep.response_kind {
-            ResponseBodyKind::Json { .. } => {
-                if has_inner {
-                    format!(
-                        "{headers_prelude}        let e: crate::types::{entity_ty} = self.client.get({path_expr}, {header_arg}).await?;\n        Ok(e.{inner_field}.unwrap_or_default())\n"
-                    )
-                } else {
-                    // Both schema-typed and schemaless JSON use the same helper.
-                    format!(
-                        "{headers_prelude}        self.client.get({path_expr}, {header_arg}).await\n"
-                    )
+// ──────────────────────────── HTTP helper call ────────────────────────────
+
+/// The `NifiClient` helper an endpoint is sent through.
+struct HelperCall {
+    name: &'static str,
+    /// Arguments between the headers and the query, including the leading `, `.
+    body_args: &'static str,
+}
+
+/// Pick the `NifiClient` helper for an endpoint. Both modes use this table, so
+/// they always send the same HTTP method, body and query.
+///
+/// Panics when no helper fits. Falling back to a similar helper would silently
+/// drop the query or the body.
+fn select_helper(ep: &Endpoint, stream: bool) -> HelperCall {
+    use crate::content_type::{RequestBodyKind as Body, ResponseBodyKind as Response};
+
+    const NO_BODY: &str = "";
+    const JSON: &str = ", body";
+    const BYTES: &str = ", data.into()";
+    const FILE: &str = ", filename, data.into()";
+    const FORM: &str = ", &fields, filename, data.into()";
+
+    let unsupported = || -> ! {
+        panic!(
+            "no HTTP helper for {} {} (body: {:?}, response: {:?}, query params: {}). \
+             Add one to crates/nifi-rust-client/src/client.rs and select it in \
+             emit/method.rs::select_helper.",
+            ep.method.as_str(),
+            ep.path,
+            ep.body_kind,
+            ep.response_kind,
+            !ep.query_params.is_empty(),
+        )
+    };
+
+    // `*/*` request bodies carry no usable schema and are sent without a body.
+    let body = match &ep.body_kind {
+        Some(Body::Wildcard) | None => None,
+        Some(Body::FormEncoded) => unsupported(),
+        Some(kind @ (Body::Json | Body::OctetStream | Body::Multipart)) => Some(kind),
+    };
+    let has_query = !ep.query_params.is_empty();
+    let has_fields = !ep.multipart_fields.is_empty();
+
+    let (name, body_args) = match (&ep.method, &ep.response_kind) {
+        (HttpMethod::Get, response) => {
+            if body.is_some() {
+                unsupported()
+            }
+            let name = match (response, has_query) {
+                (Response::Json { .. }, false) => "get",
+                (Response::Json { .. }, true) => "get_with_query",
+                (Response::Text | Response::Xml, false) => "get_text",
+                (Response::Text | Response::Xml, true) => unsupported(),
+                (Response::OctetStream | Response::Wildcard, false) if stream => "get_bytes_stream",
+                (Response::OctetStream | Response::Wildcard, true) if stream => {
+                    "get_bytes_stream_with_query"
                 }
-            }
-            ResponseBodyKind::Text | ResponseBodyKind::Xml => {
-                format!(
-                    "{headers_prelude}        self.client.get_text({path_expr}, {header_arg}).await\n"
-                )
-            }
-            ResponseBodyKind::OctetStream | ResponseBodyKind::Wildcard => {
-                let helper = if stream {
-                    "get_bytes_stream"
-                } else {
-                    "get_bytes"
-                };
-                format!(
-                    "{headers_prelude}        self.client.{helper}({path_expr}, {header_arg}).await\n"
-                )
-            }
-            ResponseBodyKind::Empty => {
-                format!(
-                    "{headers_prelude}        self.client.get_void({path_expr}, {header_arg}).await\n"
-                )
-            }
+                (Response::OctetStream | Response::Wildcard, false) => "get_bytes",
+                (Response::OctetStream | Response::Wildcard, true) => "get_bytes_with_query",
+                (Response::Empty, false) => "get_void",
+                (Response::Empty, true) => "get_void_with_query",
+            };
+            (name, NO_BODY)
+        }
+        // NiFi declares a body on some DELETE endpoints but does not read it.
+        (HttpMethod::Delete, response) => {
+            let name = match (response, has_query) {
+                (Response::Json { .. }, false) => "delete_returning",
+                (Response::Json { .. }, true) => "delete_returning_with_query",
+                (Response::Empty, false) => "delete",
+                (Response::Empty, true) => "delete_with_query",
+                (
+                    Response::Text | Response::Xml | Response::OctetStream | Response::Wildcard,
+                    _,
+                ) => unsupported(),
+            };
+            (name, NO_BODY)
+        }
+        (HttpMethod::Post, Response::Json { .. }) => match (body, has_query) {
+            (Some(Body::Json), false) => ("post", JSON),
+            (Some(Body::Json), true) => ("post_with_query", JSON),
+            (Some(Body::OctetStream), false) => ("post_octet_stream", BYTES),
+            (Some(Body::Multipart), false) if has_fields => ("post_multipart_with_fields", FORM),
+            (Some(Body::Multipart), false) => ("post_multipart", FILE),
+            (None, false) => ("post_no_body", NO_BODY),
+            (_, _) => unsupported(),
         },
-        HttpMethod::Delete => {
-            if has_inner {
-                format!(
-                    "{headers_prelude}        let e: crate::types::{entity_ty} = self.client.delete_returning({path_expr}, {header_arg}).await?;\n        Ok(e.{inner_field}.unwrap_or_default())\n"
-                )
-            } else if ep.response_type.is_some() {
-                format!(
-                    "{headers_prelude}        self.client.delete_returning({path_expr}, {header_arg}).await\n"
-                )
-            } else {
-                format!(
-                    "{headers_prelude}        self.client.delete({path_expr}, {header_arg}).await\n"
-                )
-            }
+        (HttpMethod::Post, Response::Text | Response::Xml) => match (body, has_query) {
+            (Some(Body::Json), false) => ("post_returning_text", JSON),
+            (Some(Body::OctetStream), false) => ("post_octet_stream_returning_text", BYTES),
+            (_, _) => unsupported(),
+        },
+        (HttpMethod::Post, Response::Empty) => match (body, has_query) {
+            (Some(Body::Json), false) => ("post_void", JSON),
+            (Some(Body::Json), true) => ("post_void_with_query", JSON),
+            (Some(Body::OctetStream), false) => ("post_void_octet_stream", BYTES),
+            (Some(Body::Multipart), false) if !has_fields => ("post_void_multipart", FILE),
+            (None, false) => ("post_void_no_body", NO_BODY),
+            (_, _) => unsupported(),
+        },
+        (HttpMethod::Put, Response::Json { .. }) => match (body, has_query) {
+            (Some(Body::Json), false) => ("put", JSON),
+            (Some(Body::Json), true) => ("put_with_query", JSON),
+            (None, false) => ("put_no_body", NO_BODY),
+            (_, _) => unsupported(),
+        },
+        (HttpMethod::Put, Response::Empty) => match (body, has_query) {
+            (Some(Body::Json), false) => ("put_void", JSON),
+            (None, false) => ("put_void_no_body", NO_BODY),
+            (_, _) => unsupported(),
+        },
+        (HttpMethod::Post, Response::OctetStream | Response::Wildcard)
+        | (
+            HttpMethod::Put,
+            Response::Text | Response::Xml | Response::OctetStream | Response::Wildcard,
+        ) => unsupported(),
+    };
+    HelperCall { name, body_args }
+}
+
+/// Emit the helper call that ends the method, unwrapping the JSON envelope
+/// (for example `{ "about": { .. } }`) when the response has one.
+fn emit_call(
+    out: &mut String,
+    ep: &Endpoint,
+    mode: &EmitMode<'_>,
+    path_expr: &str,
+    header_arg: &str,
+    stream: bool,
+) {
+    let HelperCall { name, body_args } = select_helper(ep, stream);
+    let client = match mode {
+        EmitMode::Static => "self.client",
+        EmitMode::Dynamic(_) => "self.client.inner()",
+    };
+    let query_arg = if ep.query_params.is_empty() {
+        ""
+    } else {
+        ", &query"
+    };
+    let call = format!("{client}.{name}({path_expr}, {header_arg}{body_args}{query_arg}).await");
+
+    match (&ep.response_inner, &ep.response_field) {
+        (Some(inner), Some(field)) => {
+            let types = mode.types_path();
+            let entity = ep.response_type.as_deref().unwrap_or(inner);
+            out.push_str(&format!(
+                "        let wrapper: {types}::{entity} = {call}?;\n        Ok(wrapper.{field}.unwrap_or_default())\n"
+            ));
         }
-        HttpMethod::Post => {
-            use crate::parser::RequestBodyKind;
-            let is_text_response = matches!(
-                &ep.response_kind,
-                ResponseBodyKind::Text | ResponseBodyKind::Xml
-            );
-            match &ep.body_kind {
-                Some(RequestBodyKind::Json) => {
-                    if is_text_response {
-                        format!(
-                            "{headers_prelude}        self.client.post_returning_text({path_expr}, {header_arg}, body).await\n"
-                        )
-                    } else if has_inner {
-                        format!(
-                            "{headers_prelude}        let e: crate::types::{entity_ty} = self.client.post({path_expr}, {header_arg}, body).await?;\n        Ok(e.{inner_field}.unwrap_or_default())\n"
-                        )
-                    } else if ep.response_type.is_some() {
-                        format!(
-                            "{headers_prelude}        self.client.post({path_expr}, {header_arg}, body).await\n"
-                        )
-                    } else {
-                        format!(
-                            "{headers_prelude}        self.client.post_void({path_expr}, {header_arg}, body).await\n"
-                        )
-                    }
-                }
-                Some(RequestBodyKind::OctetStream) => {
-                    if is_text_response {
-                        format!(
-                            "{headers_prelude}        self.client.post_octet_stream_returning_text({path_expr}, {header_arg}, data.into()).await\n"
-                        )
-                    } else if has_inner {
-                        format!(
-                            "{headers_prelude}        let e: crate::types::{entity_ty} = self.client.post_octet_stream({path_expr}, {header_arg}, data.into()).await?;\n        Ok(e.{inner_field}.unwrap_or_default())\n"
-                        )
-                    } else if ep.response_type.is_some() {
-                        format!(
-                            "{headers_prelude}        self.client.post_octet_stream({path_expr}, {header_arg}, data.into()).await\n"
-                        )
-                    } else {
-                        format!(
-                            "{headers_prelude}        self.client.post_void_octet_stream({path_expr}, {header_arg}, data.into()).await\n"
-                        )
-                    }
-                }
-                Some(RequestBodyKind::Multipart) => {
-                    let fields_preamble =
-                        multipart_fields_preamble(&ep.multipart_fields, "        ");
-                    let (helper, extra_args) = if ep.multipart_fields.is_empty() {
-                        ("post_multipart", "filename, data.into()")
-                    } else {
-                        (
-                            "post_multipart_with_fields",
-                            "&fields, filename, data.into()",
-                        )
-                    };
-                    if has_inner {
-                        format!(
-                            "{headers_prelude}{fields_preamble}        let e: crate::types::{entity_ty} = self.client.{helper}({path_expr}, {header_arg}, {extra_args}).await?;\n        Ok(e.{inner_field}.unwrap_or_default())\n"
-                        )
-                    } else if ep.response_type.is_some() {
-                        format!(
-                            "{headers_prelude}{fields_preamble}        self.client.{helper}({path_expr}, {header_arg}, {extra_args}).await\n"
-                        )
-                    } else {
-                        // No Multipart endpoint currently has an empty
-                        // response. If one appears, the `post_void_multipart`
-                        // helper needs a `_with_fields` sibling. Fail loudly
-                        // at generation time when that day arrives — silently
-                        // dropping `multipart_fields` would send a form that
-                        // NiFi rejects.
-                        if !ep.multipart_fields.is_empty() {
-                            panic!(
-                                "nifi-openapi-gen: Multipart endpoint with empty response and schema fields is not yet supported (operationId={:?}). Add a `post_void_multipart_with_fields` helper to NifiClient and update the static emitter to pick it when multipart_fields is non-empty.",
-                                ep.raw_operation_id,
-                            );
-                        }
-                        format!(
-                            "{headers_prelude}{fields_preamble}        self.client.post_void_multipart({path_expr}, {header_arg}, filename, data.into()).await\n"
-                        )
-                    }
-                }
-                Some(RequestBodyKind::Wildcard) | Some(RequestBodyKind::FormEncoded) | None => {
-                    if has_inner {
-                        format!(
-                            "{headers_prelude}        let e: crate::types::{entity_ty} = self.client.post_no_body({path_expr}, {header_arg}).await?;\n        Ok(e.{inner_field}.unwrap_or_default())\n"
-                        )
-                    } else if ep.response_type.is_some() {
-                        format!(
-                            "{headers_prelude}        self.client.post_no_body({path_expr}, {header_arg}).await\n"
-                        )
-                    } else {
-                        format!(
-                            "{headers_prelude}        self.client.post_void_no_body({path_expr}, {header_arg}).await\n"
-                        )
-                    }
-                }
-            }
-        }
-        HttpMethod::Put => {
-            use crate::parser::RequestBodyKind;
-            match &ep.body_kind {
-                Some(RequestBodyKind::Json) => {
-                    if has_inner {
-                        format!(
-                            "{headers_prelude}        let e: crate::types::{entity_ty} = self.client.put({path_expr}, {header_arg}, body).await?;\n        Ok(e.{inner_field}.unwrap_or_default())\n"
-                        )
-                    } else if ep.response_type.is_some() {
-                        format!(
-                            "{headers_prelude}        self.client.put({path_expr}, {header_arg}, body).await\n"
-                        )
-                    } else {
-                        format!(
-                            "{headers_prelude}        self.client.put_void({path_expr}, {header_arg}, body).await\n"
-                        )
-                    }
-                }
-                Some(RequestBodyKind::OctetStream)
-                | Some(RequestBodyKind::Multipart)
-                | Some(RequestBodyKind::Wildcard)
-                | Some(RequestBodyKind::FormEncoded)
-                | None => {
-                    if has_inner {
-                        format!(
-                            "{headers_prelude}        let e: crate::types::{entity_ty} = self.client.put_no_body({path_expr}, {header_arg}).await?;\n        Ok(e.{inner_field}.unwrap_or_default())\n"
-                        )
-                    } else if ep.response_type.is_some() {
-                        format!(
-                            "{headers_prelude}        self.client.put_no_body({path_expr}, {header_arg}).await\n"
-                        )
-                    } else {
-                        format!(
-                            "{headers_prelude}        self.client.put_void_no_body({path_expr}, {header_arg}).await\n"
-                        )
-                    }
-                }
-            }
-        }
+        _ => out.push_str(&format!("        {call}\n")),
     }
 }
 
@@ -841,6 +690,7 @@ fn dynamic_response_type_for(ep: &Endpoint, stream: bool) -> String {
 fn emit_method_body_dynamic(
     ep: &Endpoint,
     ctx: &DynamicMethodCtx<'_>,
+    mode: &EmitMode<'_>,
     stream: bool,
     out: &mut String,
 ) {
@@ -899,7 +749,7 @@ fn emit_method_body_dynamic(
     // helpers and emitted methods must NOT add their own debug lines.)
 
     // 5. Dispatch
-    emit_dispatch_dynamic(out, ep, has_query, &header_arg, stream);
+    emit_call(out, ep, mode, "&path", &header_arg, stream);
 }
 
 fn emit_headers_setup_dynamic(out: &mut String, ep: &Endpoint) -> String {
@@ -980,219 +830,6 @@ fn emit_guard(
     out.push_str(&format!("{indent}}}\n"));
 }
 
-fn emit_dispatch_dynamic(
-    out: &mut String,
-    ep: &Endpoint,
-    has_query: bool,
-    header_arg: &str,
-    stream: bool,
-) {
-    use crate::content_type::{RequestBodyKind, ResponseBodyKind};
-
-    let return_kind = &ep.response_kind;
-    let request_kind = &ep.body_kind;
-    let returns_unit = matches!(return_kind, ResponseBodyKind::Empty);
-    let returns_text = matches!(return_kind, ResponseBodyKind::Text | ResponseBodyKind::Xml);
-    let returns_bytes = matches!(
-        return_kind,
-        ResponseBodyKind::OctetStream | ResponseBodyKind::Wildcard
-    );
-
-    let path_arg = "&path";
-    let use_query = has_query;
-
-    // ── Unit (Empty) returns ─────────────────────────────────────────────
-    if returns_unit {
-        match (&ep.method, request_kind, use_query) {
-            (HttpMethod::Delete, _, true) => {
-                out.push_str(&format!(
-                    "        self.client.inner().delete_with_query({path_arg}, {header_arg}, &query).await\n"
-                ));
-            }
-            (HttpMethod::Delete, _, false) => {
-                out.push_str(&format!(
-                    "        self.client.inner().delete({path_arg}, {header_arg}).await\n"
-                ));
-            }
-            (HttpMethod::Post, Some(RequestBodyKind::Json), _) => {
-                out.push_str(&format!(
-                    "        self.client.inner().post_void({path_arg}, {header_arg}, body).await\n"
-                ));
-            }
-            (HttpMethod::Post, Some(RequestBodyKind::OctetStream), _) => {
-                out.push_str(&format!(
-                    "        self.client.inner().post_void_octet_stream({path_arg}, {header_arg}, data.into()).await\n"
-                ));
-            }
-            (HttpMethod::Post, _, _) => {
-                out.push_str(&format!(
-                    "        self.client.inner().post_void_no_body({path_arg}, {header_arg}).await\n"
-                ));
-            }
-            (HttpMethod::Put, Some(RequestBodyKind::Json), _) => {
-                out.push_str(&format!(
-                    "        self.client.inner().put_void({path_arg}, {header_arg}, body).await\n"
-                ));
-            }
-            (HttpMethod::Put, _, _) => {
-                out.push_str(&format!(
-                    "        self.client.inner().put_void_no_body({path_arg}, {header_arg}).await\n"
-                ));
-            }
-            // GET with query: dispatch via the same helper the catch-all
-            // used, but with the real `&query` slice.
-            (HttpMethod::Get, _, true) => {
-                out.push_str(&format!(
-                    "        self.client.inner().get_void_with_query({path_arg}, {header_arg}, &query).await\n"
-                ));
-            }
-            // GET without query: keep the existing catch-all behaviour
-            // (passes an empty `&[]` slice). Explicit form makes the
-            // dispatch table exhaustive without changing semantics.
-            (HttpMethod::Get, _, false) => {
-                out.push_str(&format!(
-                    "        self.client.inner().get_void_with_query({path_arg}, {header_arg}, &[]).await\n"
-                ));
-            }
-            // No catch-all — surface unknown shapes at codegen time.
-            // AGENTS.md "Strict parsing & content-type allow-list" pins
-            // this invariant: never merge into a `_ =>` fallback.
-            //
-            // Today this arm is unreachable (HttpMethod has only 4 variants,
-            // all covered above). Kept as a tripwire: if a future
-            // `HttpMethod` variant is added without updating this match,
-            // the compiler will first force exhaustiveness here, and any
-            // shape that slips through still panics with an actionable
-            // message naming the endpoint.
-            #[allow(unreachable_patterns)]
-            (m, b, q) => panic!(
-                "unhandled (method, body, query) combination in dynamic \
-                 unit-return dispatch for {fn_name}: ({m:?}, {b:?}, {q}). \
-                 Add an explicit arm in emit/method.rs::emit_dispatch_dynamic.",
-                fn_name = ep.fn_name
-            ),
-        }
-        return;
-    }
-
-    // ── Text / bytes returns ─────────────────────────────────────────────
-    if returns_text {
-        if use_query {
-            // AGENTS.md "Strict parsing" pins that unknown shapes must
-            // fail at codegen time. Static-mode emit_method_body_static
-            // panics in the matching branch — keep parity here.
-            panic!(
-                "text GET with query params not implemented for {} ({}) in dynamic mode. \
-                 Add a get_text_with_query helper to client.rs and an arm here that \
-                 delegates to it.",
-                ep.fn_name, ep.path
-            );
-        }
-        let (helper, body_args) = match (&ep.method, request_kind) {
-            (HttpMethod::Get, _) => ("get_text", ""),
-            (HttpMethod::Post, Some(RequestBodyKind::Json)) => ("post_returning_text", ", body"),
-            (HttpMethod::Post, Some(RequestBodyKind::OctetStream)) => {
-                ("post_octet_stream_returning_text", ", data.into()")
-            }
-            (method, body) => panic!(
-                "text response not implemented for {} {} with body {body:?}. \
-                 Add a helper to client.rs and an arm here that delegates to it.",
-                method.as_str(),
-                ep.path
-            ),
-        };
-        out.push_str(&format!(
-            "        self.client.inner().{helper}({path_arg}, {header_arg}{body_args}).await\n"
-        ));
-        return;
-    }
-
-    if returns_bytes {
-        let (no_q_helper, q_helper) = if stream {
-            ("get_bytes_stream", "get_bytes_stream_with_query")
-        } else {
-            ("get_bytes", "get_bytes_with_query")
-        };
-        if use_query {
-            out.push_str(&format!(
-                "        self.client.inner().{q_helper}({path_arg}, {header_arg}, &query).await\n"
-            ));
-        } else {
-            out.push_str(&format!(
-                "        self.client.inner().{no_q_helper}({path_arg}, {header_arg}).await\n"
-            ));
-        }
-        return;
-    }
-
-    // ── Non-unit JSON returns ────────────────────────────────────────────
-    let call_for_entity = |helper: &str, header: &str, body: &str, q: &str| -> String {
-        format!("self.client.inner().{helper}({path_arg}, {header}{body}{q}).await?")
-    };
-
-    let (base_helper, body_args, query_args): (&str, &str, String) =
-        match (&ep.method, request_kind, use_query) {
-            (HttpMethod::Get, _, true) => ("get_with_query", "", ", &query".to_string()),
-            (HttpMethod::Get, _, false) => ("get", "", String::new()),
-            (HttpMethod::Delete, _, true) => {
-                ("delete_returning_with_query", "", ", &query".to_string())
-            }
-            (HttpMethod::Delete, _, false) => ("delete_returning", "", String::new()),
-            (HttpMethod::Post, Some(RequestBodyKind::Json), true) => {
-                ("post_with_query", ", body", ", &query".to_string())
-            }
-            (HttpMethod::Post, Some(RequestBodyKind::Json), false) => {
-                ("post", ", body", String::new())
-            }
-            (HttpMethod::Post, Some(RequestBodyKind::OctetStream), _) => {
-                ("post_octet_stream", ", data.into()", String::new())
-            }
-            (HttpMethod::Post, Some(RequestBodyKind::Multipart), _) => {
-                if ep.multipart_fields.is_empty() {
-                    ("post_multipart", ", filename, data.into()", String::new())
-                } else {
-                    (
-                        "post_multipart_with_fields",
-                        ", &fields, filename, data.into()",
-                        String::new(),
-                    )
-                }
-            }
-            (HttpMethod::Post, _, _) => ("post_no_body", "", String::new()),
-            (HttpMethod::Put, Some(RequestBodyKind::Json), true) => {
-                ("put_with_query", ", body", ", &query".to_string())
-            }
-            (HttpMethod::Put, Some(RequestBodyKind::Json), false) => {
-                ("put", ", body", String::new())
-            }
-            (HttpMethod::Put, _, _) => ("put_no_body", "", String::new()),
-        };
-
-    match (&ep.response_inner, &ep.response_field) {
-        (Some(inner), Some(field)) => {
-            let entity = ep.response_type.as_deref().unwrap_or(inner);
-            let call_expr = call_for_entity(base_helper, header_arg, body_args, &query_args);
-            out.push_str(&format!(
-                "        let wrapper: crate::dynamic::types::{entity} = {call_expr};\n"
-            ));
-            out.push_str(&format!(
-                "        Ok(wrapper.{field}.unwrap_or_default())\n"
-            ));
-        }
-        _ => {
-            // By the time we reach here the outer Empty/Text/Xml/OctetStream
-            // /Wildcard early returns have already dispatched, so the response
-            // is definitionally Json. Always emit the resolved base_helper
-            // call; the fn-signature builder (`dynamic_response_type_for`)
-            // routes the return type through serde_json::Value when the
-            // response schema is inline (no $ref).
-            out.push_str(&format!(
-                "        self.client.inner().{base_helper}({path_arg}, {header_arg}{body_args}{query_args}).await\n"
-            ));
-        }
-    }
-}
-
 fn method_str(m: &HttpMethod) -> &'static str {
     match m {
         HttpMethod::Get => "GET",
@@ -1255,24 +892,11 @@ mod emit_fix_inline_json_tests {
     }
 
     #[test]
-    fn emit_dispatch_dynamic_for_inline_json_get_uses_get_helper() {
-        let ep = inline_json_endpoint();
-        let mut out = String::new();
-        emit_dispatch_dynamic(&mut out, &ep, false, "&[]", false);
-        assert!(
-            out.contains("self.client.inner().get("),
-            "expected a `get` dispatch for inline-JSON GET, got: {out}"
-        );
-        assert!(
-            !out.contains("post_void_no_body"),
-            "must not fall through to post_void_no_body: {out}"
-        );
-    }
-
-    #[test]
-    fn emit_dispatch_dynamic_for_inline_json_get_with_query_uses_get_with_query() {
+    fn inline_json_get_uses_a_json_helper() {
         use crate::parser::{QueryParam, QueryParamType};
         let mut ep = inline_json_endpoint();
+        assert_eq!(select_helper(&ep, false).name, "get");
+
         ep.query_params = vec![QueryParam {
             name: "includeReferencedServices".to_string(),
             rust_name: "include_referenced_services".to_string(),
@@ -1281,12 +905,7 @@ mod emit_fix_inline_json_tests {
             doc: None,
             enum_type_name: None,
         }];
-        let mut out = String::new();
-        emit_dispatch_dynamic(&mut out, &ep, true, "&[]", false);
-        assert!(
-            out.contains("self.client.inner().get_with_query("),
-            "expected `get_with_query` dispatch for inline-JSON GET with query, got: {out}"
-        );
+        assert_eq!(select_helper(&ep, false).name, "get_with_query");
     }
 
     #[test]
@@ -1491,59 +1110,5 @@ mod emit_fix_inline_json_tests {
             "dynamic emitter must skip FormEncoded endpoints (manual handling \
              like NifiClient::login). Got:\n{out}"
         );
-    }
-
-    #[test]
-    #[should_panic(expected = "text/xml GET with query params")]
-    fn static_emitter_panics_on_text_xml_get_with_query() {
-        use crate::parser::{QueryParam, QueryParamType};
-        let ep = Endpoint {
-            fn_name: "weird_endpoint".to_string(),
-            path: "/weird".to_string(),
-            method: HttpMethod::Get,
-            response_kind: ResponseBodyKind::Xml,
-            query_params: vec![QueryParam {
-                name: "q".to_string(),
-                rust_name: "q".to_string(),
-                required: true,
-                ty: QueryParamType::Str,
-                enum_type_name: None,
-                doc: None,
-            }],
-            ..inline_json_endpoint()
-        };
-        let mut out = String::new();
-        emit_method(&ep, &EmitMode::Static, &mut out);
-    }
-
-    #[test]
-    #[should_panic(expected = "text GET with query params")]
-    fn dynamic_emitter_panics_on_text_get_with_query() {
-        use crate::parser::{QueryParam, QueryParamType};
-        let ep = Endpoint {
-            fn_name: "weird_endpoint".to_string(),
-            path: "/weird".to_string(),
-            method: HttpMethod::Get,
-            response_kind: ResponseBodyKind::Text,
-            query_params: vec![QueryParam {
-                name: "q".to_string(),
-                rust_name: "q".to_string(),
-                required: true,
-                ty: QueryParamType::Str,
-                enum_type_name: None,
-                doc: None,
-            }],
-            ..inline_json_endpoint()
-        };
-        let endpoint_versions = crate::canonical::VersionSet::new();
-        let query_param_versions = std::collections::BTreeMap::new();
-        let ctx = DynamicMethodCtx {
-            endpoint_versions: &endpoint_versions,
-            query_param_versions: &query_param_versions,
-            endpoint_variant: "WeirdEndpoint".to_string(),
-            method_lit: "GET",
-        };
-        let mut out = String::new();
-        emit_method(&ep, &EmitMode::Dynamic(ctx), &mut out);
     }
 }

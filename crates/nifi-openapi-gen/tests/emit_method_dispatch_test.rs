@@ -16,7 +16,8 @@ use nifi_openapi_gen::canonical::VersionSet;
 use nifi_openapi_gen::content_type::ResponseBodyKind;
 use nifi_openapi_gen::emit::method::{DynamicMethodCtx, EmitMode, emit_method};
 use nifi_openapi_gen::parser::{
-    Endpoint, HttpMethod, MultipartField, MultipartFieldType, PathParam, RequestBodyKind,
+    Endpoint, HeaderParam, HttpMethod, MultipartField, MultipartFieldType, PathParam, QueryParam,
+    QueryParamType, RequestBodyKind,
 };
 
 /// Build a minimal `Endpoint` with sensible defaults. Callers override
@@ -528,5 +529,178 @@ fn post_returning_text_uses_a_post_helper_in_both_modes() {
             assert!(out.contains(helper), "expected {helper}; got:\n{out}");
             assert!(!out.contains("get_text"), "must not send GET; got:\n{out}");
         }
+    }
+}
+
+fn with_query(mut ep: Endpoint) -> Endpoint {
+    ep.query_params = vec![QueryParam {
+        name: "verbose".to_string(),
+        rust_name: "verbose".to_string(),
+        required: false,
+        ty: QueryParamType::Bool,
+        enum_type_name: None,
+        doc: None,
+    }];
+    ep
+}
+
+fn json_response() -> ResponseBodyKind {
+    ResponseBodyKind::Json {
+        schema_ref: "FooEntity".to_string(),
+    }
+}
+
+/// Emit in both modes, or return the panic message of the first mode that
+/// refuses the shape. Asserts that both modes agree on refusing it.
+fn emit_both(ep: &Endpoint) -> Result<[String; 2], String> {
+    let run = |emit: &dyn Fn() -> String| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(emit)).map_err(|e| {
+            e.downcast_ref::<String>()
+                .expect("panic message is a String")
+                .clone()
+        })
+    };
+    let stat = run(&|| emit_static(ep));
+    let dynamic = run(&|| emit_dynamic(ep, "Foo"));
+    assert_eq!(
+        stat.is_ok(),
+        dynamic.is_ok(),
+        "modes disagree: {stat:?} / {dynamic:?}"
+    );
+    Ok([stat?, dynamic?])
+}
+
+#[test]
+fn both_modes_call_the_same_helper_with_query_and_body() {
+    use HttpMethod::{Delete, Post, Put};
+    use RequestBodyKind::{Json, Multipart};
+    let json = json_response;
+    let empty = || ResponseBodyKind::Empty;
+    let cases = [
+        (Post, Some(Json), json(), "post_with_query(", "body, &query"),
+        (
+            Post,
+            Some(Json),
+            empty(),
+            "post_void_with_query(",
+            "body, &query",
+        ),
+        (Put, Some(Json), json(), "put_with_query(", "body, &query"),
+        (Delete, None, empty(), "delete_with_query(", "&query"),
+        (
+            Delete,
+            None,
+            json(),
+            "delete_returning_with_query(",
+            "&query",
+        ),
+    ];
+    for (method, body, response, helper, args) in cases {
+        let mut ep = with_query(fixture(method, "/foo", "do_foo", body, response));
+        ep.request_type = body.map(|_| "FooEntity".to_string());
+        for out in emit_both(&ep).expect("supported shape") {
+            assert!(
+                out.contains(&format!(".{helper}")) && out.contains(&format!("{args}).await")),
+                "expected {helper}..{args}); got:\n{out}"
+            );
+        }
+    }
+
+    let ep = fixture(Post, "/foo", "upload", Some(Multipart), empty());
+    for out in emit_both(&ep).expect("supported shape") {
+        assert!(
+            out.contains(".post_void_multipart(") && out.contains("filename, data.into()).await"),
+            "multipart upload must send its data; got:\n{out}"
+        );
+    }
+}
+
+/// A shape without a matching client helper must fail generation. Emitting a
+/// near match would silently drop the query or the body.
+#[test]
+fn both_modes_refuse_shapes_without_a_client_helper() {
+    use HttpMethod::{Get, Post, Put};
+    use RequestBodyKind::{Json, Multipart, OctetStream};
+    let json = json_response;
+    let empty = || ResponseBodyKind::Empty;
+    let with_query_cases = [
+        (Post, None, json()),
+        (Post, None, empty()),
+        (Post, Some(OctetStream), json()),
+        (Post, Some(OctetStream), empty()),
+        (Post, Some(Multipart), json()),
+        (Post, Some(Json), ResponseBodyKind::Text),
+        (Put, Some(Json), empty()),
+        (Put, None, json()),
+        (Put, None, empty()),
+        (Get, None, ResponseBodyKind::Text),
+    ];
+    let plain_cases = [
+        (Put, Some(OctetStream), json()),
+        (Put, Some(OctetStream), empty()),
+        (Put, Some(Multipart), json()),
+        (Get, Some(Json), json()),
+        (Post, None, ResponseBodyKind::Text),
+        (Post, Some(Json), ResponseBodyKind::OctetStream),
+        (HttpMethod::Delete, None, ResponseBodyKind::OctetStream),
+    ];
+    let endpoints = with_query_cases
+        .into_iter()
+        .map(|(m, b, r)| with_query(fixture(m, "/foo", "do_foo", b, r)))
+        .chain(
+            plain_cases
+                .into_iter()
+                .map(|(m, b, r)| fixture(m, "/foo", "do_foo", b, r)),
+        );
+    for ep in endpoints {
+        match emit_both(&ep) {
+            Err(message) => assert!(
+                message.contains("/foo") && message.contains("client.rs"),
+                "message must name the endpoint and the fix: {message}"
+            ),
+            Ok(out) => panic!(
+                "{:?} body={:?} response={:?} query={} must be refused; got:\n{}",
+                ep.method,
+                ep.body_kind,
+                ep.response_kind,
+                !ep.query_params.is_empty(),
+                out[0]
+            ),
+        }
+    }
+}
+
+#[test]
+fn inline_json_body_and_response_use_serde_json_value() {
+    let ep = fixture(
+        HttpMethod::Post,
+        "/foo",
+        "do_foo",
+        Some(RequestBodyKind::Json),
+        ResponseBodyKind::Json {
+            schema_ref: "serde_json::Value".to_string(),
+        },
+    );
+    for out in emit_both(&ep).expect("supported shape") {
+        assert!(
+            out.contains("body: &serde_json::Value) -> Result<serde_json::Value, NifiError>"),
+            "got:\n{out}"
+        );
+        assert!(out.contains(".post("), "got:\n{out}");
+    }
+}
+
+#[test]
+fn header_params_named_like_keywords_are_escaped() {
+    let mut ep = fixture(HttpMethod::Get, "/foo", "do_foo", None, json_response());
+    ep.header_params = vec![HeaderParam {
+        name: "Type".to_string(),
+        rust_name: "type".to_string(),
+        required: true,
+        doc: None,
+    }];
+    for out in emit_both(&ep).expect("supported shape") {
+        assert!(out.contains("r#type: &str"), "got:\n{out}");
+        assert!(out.contains("(\"Type\", r#type)"), "got:\n{out}");
     }
 }
