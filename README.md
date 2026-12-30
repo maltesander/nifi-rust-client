@@ -21,6 +21,7 @@
 <!-- SUPPORTED_VERSIONS_START -->
 | NiFi Version | Feature flag | Endpoints | Types | Changes |
 |---|---|---|---|---|
+| 2.13.0 | `nifi-2-13-0` | 380 | 452 | ⚠️ breaking · +3 endpoints, -1 types, +11 fields vs 2.12.0 |
 | 2.12.0 | `nifi-2-12-0` | 377 | 453 | +1 endpoints vs 2.11.0 |
 | 2.11.0 | `nifi-2-11-0` | 376 | 453 | +20 endpoints, +15 types, +1 fields vs 2.10.0 |
 | 2.10.0 | `nifi-2-10-0` | 356 | 438 | +4 endpoints, +1 types vs 2.9.0 |

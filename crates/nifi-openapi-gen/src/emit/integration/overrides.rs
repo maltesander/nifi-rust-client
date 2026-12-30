@@ -104,13 +104,34 @@ pub const ENDPOINT_OVERRIDES: &[EndpointOverride] = &[
     },
 ];
 
-pub const FIELD_PRESENCE_OVERRIDES: &[FieldPresenceOverride] = &[FieldPresenceOverride {
-    type_name: "ProvenanceEventDto",
-    field_name: "connector_id",
-    reason: "Only set when the component that produced the event is managed by a connector; \
+/// Shared reason for the optional Stateless Engine memory limits added in 2.13.0.
+const STATELESS_MEMORY_LIMIT_REASON: &str = "Optional Stateless Engine memory limit. NiFi leaves it \
+     unset unless the user configures one, and the stock test flow does not.";
+
+pub const FIELD_PRESENCE_OVERRIDES: &[FieldPresenceOverride] = &[
+    FieldPresenceOverride {
+        type_name: "ProvenanceEventDto",
+        field_name: "connector_id",
+        reason: "Only set when the component that produced the event is managed by a connector; \
              the stock test flow uses unmanaged GenerateFlowFile/LogAttribute processors so \
              the field is legitimately None.",
-}];
+    },
+    FieldPresenceOverride {
+        type_name: "ProcessGroupDto",
+        field_name: "stateless_flow_file_content_in_memory_max",
+        reason: STATELESS_MEMORY_LIMIT_REASON,
+    },
+    FieldPresenceOverride {
+        type_name: "VersionedProcessGroup",
+        field_name: "stateless_flow_file_content_in_memory_max",
+        reason: STATELESS_MEMORY_LIMIT_REASON,
+    },
+    FieldPresenceOverride {
+        type_name: "VersionedProcessGroup",
+        field_name: "stateless_flow_file_content_in_memory_heap_percentage",
+        reason: STATELESS_MEMORY_LIMIT_REASON,
+    },
+];
 
 /// Find an endpoint override, if any. Lookup order: `Exact` → `PathPrefix` →
 /// `Tag`, first match wins. This lets an `Exact` entry override a tag-wide

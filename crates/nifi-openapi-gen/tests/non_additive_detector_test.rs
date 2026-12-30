@@ -346,6 +346,20 @@ fn overrides_do_not_match_different_location() {
 }
 
 #[test]
+fn approved_overrides_cover_only_the_listed_type() {
+    let removed = |name: &str| NonAdditiveChange::TypeRemoved {
+        type_name: name.to_string(),
+        previous_versions: vec!["2.12.0".to_string()],
+        missing_in: "2.13.0".to_string(),
+    };
+
+    let approved = NonAdditiveOverrides::approved();
+    assert!(approved.allows(&removed("StreamingOutput")));
+    assert!(!approved.allows(&removed("AboutDto")));
+    assert!(approved.iter().all(|o| !o.reason().is_empty()));
+}
+
+#[test]
 fn panic_message_for_field_removed_mentions_rule_and_location() {
     let change = NonAdditiveChange::FieldRemoved {
         type_name: "AboutDto".to_string(),

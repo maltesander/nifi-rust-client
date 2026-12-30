@@ -104,6 +104,10 @@ fn main() {
     // Panics with an actionable message if a newer spec breaks the
     // monotonic-additive assumption that canonical superset codegen
     // relies on.
+    let overrides = NonAdditiveOverrides::approved();
+    for entry in overrides.iter() {
+        eprintln!("accepted non-additive change: {entry} ({})", entry.reason());
+    }
     let specs_dir_for_canonical = specs_dir.clone();
     let canonical = canonicalize_or_panic(
         &all_parsed,
@@ -114,7 +118,7 @@ fn main() {
                 .display()
                 .to_string()
         },
-        &NonAdditiveOverrides::empty(),
+        &overrides,
     );
     eprintln!(
         "canonical: {} endpoints, {} types",
