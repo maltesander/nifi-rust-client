@@ -282,7 +282,7 @@ pub fn generate_api_changes_content(all_specs: &[(String, ApiSpec)]) -> String {
         out.push_str(&format_diff_body(&consec));
         out.push_str("</details>\n\n");
 
-        // Cumulative diff — only when there is more than one step from baseline
+        // Cumulative diff, only when there is more than one step from baseline
         if i > 1 {
             let cumul = crate::compute_diff(baseline_spec, spec, baseline_version, version);
             out.push_str(&format!(

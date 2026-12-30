@@ -27,7 +27,7 @@ fn capitalize_first(s: &str) -> String {
     }
 }
 
-/// Generates the integration coverage section content (between the markers in README.md).
+/// Generates the coverage tables between the markers in `tests/COVERAGE.md`.
 ///
 /// `all_specs` must be sorted semver-ascending (oldest first).
 /// `diffs` must be the consecutive diffs between adjacent versions.
@@ -96,15 +96,11 @@ pub fn generate_integration_coverage_content(
 
     // Summary line
     out.push_str(&format!(
-        "**{version_count}** NiFi versions tested · {} · {} · {} · {}\n",
-        summary_part(
-            endpoint_checks,
-            tested_endpoint_count,
-            "added-endpoint checks"
-        ),
-        summary_part(enum_checks, tested_enum_count, "enum param checks"),
-        summary_part(field_checks, tested_field_count, "field presence checks"),
-        summary_part(param_checks, tested_param_count, "query param checks"),
+        "**{version_count}** NiFi versions compared · {} · {} · {} · {}\n",
+        summary_part(endpoint_checks, tested_endpoint_count, "added endpoints"),
+        summary_part(enum_checks, tested_enum_count, "added enum values"),
+        summary_part(field_checks, tested_field_count, "added fields"),
+        summary_part(param_checks, tested_param_count, "added query parameters"),
     ));
 
     // Per-version details blocks
@@ -167,10 +163,10 @@ pub fn generate_integration_coverage_content(
         }
 
         if rows.is_empty() {
-            out.push_str("_No tracked integration checks for this version bump._\n");
+            out.push_str("_Nothing to test in this version bump._\n");
         } else {
-            out.push_str("| Category | What | Tested |\n");
-            out.push_str("|----------|------|--------|\n");
+            out.push_str("| Category | What | Has a test |\n");
+            out.push_str("|----------|------|------------|\n");
             for (category, what, tested) in &rows {
                 let check = if *tested { "✓" } else { "" };
                 out.push_str(&format!("| {category} | {what} | {check} |\n"));
@@ -182,6 +178,24 @@ pub fn generate_integration_coverage_content(
 
     out
 }
+
+const COVERAGE_START: &str = "<!-- INTEGRATION_COVERAGE_START -->";
+const COVERAGE_END: &str = "<!-- INTEGRATION_COVERAGE_END -->";
+
+/// Text above the generated tables. Only used when the file does not exist yet.
+const COVERAGE_INTRO: &str = "\
+# Integration test coverage
+
+<!-- markdownlint-disable MD033 -->
+
+This file lists what each NiFi version added and whether a generated integration
+test covers it. The tables are written by `cargo run -p nifi-openapi-gen`, so do
+not edit them by hand. Run the tests with `./tests/run.sh`.
+
+A check mark means that at least one test exists. For many endpoints that is only
+a check that older NiFi versions reject the call. Calls that need special test data,
+such as the `/connectors` endpoints, are not made against a version that supports them.
+";
 
 pub fn emit_integration_coverage(
     layout: &RepoLayout,
@@ -200,11 +214,12 @@ pub fn emit_integration_coverage(
         tested_enum_values,
         tested_query_params,
     );
-    vec![FileEdit::ReplaceBlock {
-        path: layout.client_readme.clone(),
-        start_marker: "<!-- INTEGRATION_COVERAGE_START -->".into(),
-        end_marker: "<!-- INTEGRATION_COVERAGE_END -->".into(),
+    vec![FileEdit::CreateOrReplaceBlock {
+        path: layout.workspace_root.join("tests/COVERAGE.md"),
+        start_marker: COVERAGE_START.into(),
+        end_marker: COVERAGE_END.into(),
         content,
+        template: format!("{COVERAGE_INTRO}\n{COVERAGE_START}\n{COVERAGE_END}\n"),
     }]
 }
 
@@ -216,7 +231,7 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn emit_integration_coverage_returns_one_replace_block() {
+    fn emit_integration_coverage_targets_tests_coverage_md() {
         let layout = RepoLayout::from_workspace_root(Path::new("/fake"));
         let edits = emit_integration_coverage(
             &layout,
@@ -229,9 +244,10 @@ mod tests {
         );
         assert_eq!(edits.len(), 1);
         assert!(
-            matches!(&edits[0], FileEdit::ReplaceBlock { path, start_marker, .. }
-                if *path == Path::new("/fake/crates/nifi-rust-client/README.md")
-                && start_marker.contains("INTEGRATION_COVERAGE_START")
+            matches!(&edits[0], FileEdit::CreateOrReplaceBlock { path, template, .. }
+                if *path == Path::new("/fake/tests/COVERAGE.md")
+                && template.contains(COVERAGE_START)
+                && template.contains(COVERAGE_END)
             )
         );
     }

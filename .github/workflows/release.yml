@@ -2,7 +2,8 @@ name: Release
 
 # Publishes all three crates when a vX.Y.Z tag is pushed. The tag is created by
 # release/release.py. Re-running a failed run is safe: crates that are already
-# on crates.io are skipped.
+# on crates.io are skipped. Actions are pinned to commits and build caches are off,
+# because this workflow holds the publish token.
 on:
   push:
     tags:
@@ -26,9 +27,11 @@ jobs:
     name: Verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2
+        with:
+          cache: false
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
         with:
           tool: cargo-deny
 
@@ -53,8 +56,10 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2
+        with:
+          cache: false
 
       - name: Publish crates that are not on crates.io yet
         env:
@@ -83,9 +88,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2
+        with:
+          cache: false
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
         with:
           tool: cargo-cyclonedx
 
@@ -104,7 +111,7 @@ jobs:
       - name: Create SBOMs
         run: ./release/sbom.sh sbom
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           name: ${{ github.ref_name }}
           body_path: release_notes.md

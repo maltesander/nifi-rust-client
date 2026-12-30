@@ -8,37 +8,37 @@
 
 Idiomatic Rust client for the Apache NiFi 2.x REST API.
 
-All NiFi REST API endpoints are generated from the official OpenAPI spec and exposed via typed resource accessor methods. Per-version API modules and the dynamic dispatch layer are generated at build time from OpenAPI specs via `build.rs` — no manual code generation step is needed; just select a feature flag and build.
+Every NiFi REST endpoint is available as a typed method. The API is generated from NiFi's official OpenAPI specs when you build the crate. Pick a feature flag and build. There is no separate generation step.
 
 ## Supported NiFi Versions
 
 <!-- SUPPORTED_VERSIONS_START -->
 | NiFi Version | Feature flag | Endpoints | Types | Changes |
 |---|---|---|---|---|
-| 2.13.0 | `nifi-2-13-0` | 380 | 452 | ⚠️ breaking · +3 endpoints, -1 types, +11 fields vs 2.12.0 |
-| 2.12.0 | `nifi-2-12-0` | 377 | 453 | +1 endpoints vs 2.11.0 |
-| 2.11.0 | `nifi-2-11-0` | 376 | 453 | +20 endpoints, +15 types, +1 fields vs 2.10.0 |
-| 2.10.0 | `nifi-2-10-0` | 356 | 438 | +4 endpoints, +1 types vs 2.9.0 |
+| 2.13.0 | `nifi-2-13-0` | 380 | 452 | ⚠️ breaking · +3 endpoints, -1 type, +11 fields vs 2.12.0 |
+| 2.12.0 | `nifi-2-12-0` | 377 | 453 | +1 endpoint vs 2.11.0 |
+| 2.11.0 | `nifi-2-11-0` | 376 | 453 | +20 endpoints, +15 types, +1 field vs 2.10.0 |
+| 2.10.0 | `nifi-2-10-0` | 356 | 438 | +4 endpoints, +1 type vs 2.9.0 |
 | 2.9.0 | `nifi-2-9-0` | 352 | 437 | +35 endpoints, +32 types, +10 fields vs 2.8.0 |
 | 2.8.0 | `nifi-2-8-0` | 317 | 405 | +2 fields, +2 enum values vs 2.7.2 |
 | 2.7.2 | `nifi-2-7-2` | 317 | 405 | +17 endpoints, +10 types, +8 fields vs 2.6.0 |
 | 2.6.0 | `nifi-2-6-0` | 300 | 395 | — |
 <!-- SUPPORTED_VERSIONS_END -->
 
-Full changelog: [NIFI_API_CHANGES.md](../../NIFI_API_CHANGES.md)
+API changes per version: [NIFI_API_CHANGES.md](../../NIFI_API_CHANGES.md)
 
 ## Modes
 
 ### Static mode (default)
 
-For applications built against a specific NiFi version. You get full type safety, complete IDE autocompletion, and compile-time guarantees that your code matches the NiFi API exactly.
+For applications that target one NiFi version, such as a deployment pipeline. The compiler checks your code against that version's API, and your IDE can complete everything.
 
-Use this when you're building a deployment pipeline, custom processor manager, or automation tool that targets a known NiFi cluster. You move in lock-step with your NiFi version — when you upgrade NiFi, you update the feature flag.
+When you upgrade NiFi, change the feature flag. Keep `default-features = false`: the default feature selects the latest NiFi version, and static mode allows only one version at a time.
 
 <!-- STATIC_FEATURE_EXAMPLE_START -->
 ```toml
 [dependencies]
-nifi-rust-client = { version = "0.17", features = ["nifi-2-13-0"] }
+nifi-rust-client = { version = "0.17", default-features = false, features = ["nifi-2-13-0"] }
 ```
 <!-- STATIC_FEATURE_EXAMPLE_END -->
 
@@ -47,16 +47,14 @@ nifi-rust-client = { version = "0.17", features = ["nifi-2-13-0"] }
 let client = NifiClientBuilder::new("https://nifi:8443")?.build()?;
 client.login("admin", "password").await?;
 
-// Full type safety — ProcessorEntity is v2_13_0::types::ProcessorEntity
+// Fully typed: `proc` is a v2_13_0::types::ProcessorEntity
 let proc = client.processors().get_processor("id").await?;
 ```
 <!-- STATIC_RUST_EXAMPLE_END -->
 
 ### Dynamic mode
 
-For tools that talk to multiple NiFi versions. The client auto-detects the NiFi version at connect time and dispatches to the correct generated API module.
-
-Use this when you're building a monitoring dashboard, CLI tool, or fleet management system that needs to work across NiFi clusters running different versions.
+For tools that talk to several NiFi versions, such as a dashboard or a CLI. The client detects the server version at login and exposes one API that covers all supported versions.
 
 <!-- DYNAMIC_FEATURE_EXAMPLE_START -->
 ```toml
@@ -77,48 +75,46 @@ if let Some(version) = client.detected_version() {
     println!("Connected to NiFi {version}");
 }
 
-// Enum query params are typed — nodewise reporting with verbose diagnostics
+// Enum query params are typed. This asks for verbose diagnostics per node.
 let diag = client.systemdiagnostics()
     .get_system_diagnostics(Some(true), Some(DiagnosticLevel::Verbose), None)
     .await?;
 ```
 
-**IDE autocompletion:** For full autocompletion in dynamic mode, configure your IDE to activate the `dynamic` feature. In VS Code, add to `.vscode/settings.json`:
+**IDE autocompletion:** enable the `dynamic` feature in your IDE. For VS Code, add this to `.vscode/settings.json`:
 
 ```json
 { "rust-analyzer.cargo.features": ["dynamic"] }
 ```
 
-This switches rust-analyzer to analyze dynamic-mode code paths. To switch back to static mode, replace with `["nifi-2-9-0"]` (or your target version).
+To switch back to static mode, set `"rust-analyzer.cargo.noDefaultFeatures": true` and `"rust-analyzer.cargo.features": ["nifi-2-13-0"]` (or your target version).
 
-API groups are reached via per-tag accessors on `DynamicClient` that return concrete resource structs (no traits — method dispatch is inherent):
+Reach each API group through a method on the client, as in static mode. Path parameters are plain method arguments:
 
 ```rust
-use nifi_rust_client::NifiError;
-
-// Flat API: path parameters are passed as method arguments
 let analysis = client
     .controller_services()
     .analyze_configuration("service-id", &body)
     .await?;
 ```
 
-Dynamic types use `#[non_exhaustive]` for forward compatibility — match arms should include a `..` fallback when destructuring fields.
+Before each call, the client checks that the connected NiFi version supports the endpoint. If it does not, you get `NifiError::UnsupportedEndpoint`. Setting a query parameter that the server does not support returns `NifiError::UnsupportedQueryParam`. Leaving it as `None` is always fine.
 
-Every canonical endpoint method begins with a runtime `require_endpoint(Endpoint::FOO).await?` availability check, so calls against a server that doesn't support the endpoint return `NifiError::UnsupportedEndpoint`. Query parameters that exist only in some versions are guarded the same way: setting a value against a server that doesn't support it returns `NifiError::UnsupportedQueryParam`. Fields present in all supported versions use their natural type (e.g., `String`); fields that only exist in some versions are `Option<T>`. Enum query params and request bodies are fully typed.
+Almost every field is an `Option<T>`. A field is non-optional only if the spec marks it as required in every supported version.
+
+Dynamic types are `#[non_exhaustive]`, because new NiFi versions add fields. Use `..` when you destructure them. To build one, start from `Default::default()` and assign the fields you need.
 
 ### Version resolution strategies
 
-When the dynamic client detects a NiFi version that doesn't exactly match a supported version, the configured strategy controls what happens:
+The strategy decides what happens when the server runs a NiFi version that this crate does not support exactly:
 
 | Strategy | Behavior | Use case |
 |----------|----------|----------|
-| `Strict` | Exact major.minor match or error. Default. | Production: ensure API compatibility |
-| `Closest` | Nearest minor within same major. Ties prefer lower. | Dev/testing: tolerate minor mismatches |
-| `Latest` | Highest minor within same major. | Prototyping: always use newest API surface |
+| `Strict` | Requires the same major.minor version, otherwise returns an error. Default. | Production: ensure API compatibility |
+| `Closest` | Uses the nearest minor version. On a tie, the lower one. | Dev/testing: tolerate minor mismatches |
+| `Latest` | Uses the highest supported minor version. | Prototyping: always use newest API surface |
 
-All strategies refuse to cross major version boundaries (e.g. NiFi 1.x → 2.x).
-Non-strict resolutions emit a `tracing::warn!` with the detected and resolved versions.
+No strategy crosses a major version (for example NiFi 1.x to 2.x). `Closest` and `Latest` log a warning with the detected and the chosen version.
 
 Configure via `NifiClientBuilder::version_strategy()`:
 
@@ -168,24 +164,24 @@ client.login("admin", "password").await?;
 | `.proxy(url)` | `Url` | Proxy for all traffic (HTTP and HTTPS) |
 | `.http_proxy(url)` | `Url` | Proxy for HTTP traffic only |
 | `.https_proxy(url)` | `Url` | Proxy for HTTPS traffic only |
-| `.danger_accept_invalid_certs(b)` | `bool` | Skip TLS verification — dev only |
-| `.add_root_certificate(pem)` | `&[u8]` | Trust an additional PEM-encoded CA cert; call multiple times |
+| `.danger_accept_invalid_certs(b)` | `bool` | Skip TLS verification (development only) |
+| `.add_root_certificate(pem)` | `&[u8]` | Trust an extra PEM-encoded CA certificate. Can be called several times. |
 | `.auth_provider(p)` | `impl AuthProvider` | Enable auto token refresh on 401 |
-| `.client_identity_pem(pem)` | `&[u8]` | mTLS client certificate (PEM-encoded cert+key) |
-| `.proxied_entities_chain(s)` | `impl Into<String>` | Set `X-ProxiedEntitiesChain` header for proxy auth |
-| `.retry_policy(p)` | `RetryPolicy` | Enable transient error retry with backoff |
+| `.client_identity_pem(pem)` | `&[u8]` | mTLS client certificate and key in PEM format. Returns `Result`, so add `?`. |
+| `.proxied_entities_chain(s)` | `impl Into<String>` | Set the `X-ProxiedEntitiesChain` header. Returns `Result`, so add `?`. |
+| `.retry_policy(p)` | `RetryPolicy` | Retry temporary errors with backoff |
+| `.request_id_header(name)` | `Option<impl Into<String>>` | Send a new UUID with every request under this header |
 | `.version_strategy(s)` | `VersionResolutionStrategy` | Version fallback for dynamic client: `Strict` (default), `Closest`, `Latest` |
 | `.build()` | — | Returns `Result<NifiClient, NifiError>` |
 | `.build_dynamic()` | — | Returns `Result<DynamicClient, NifiError>` (requires `dynamic` feature) |
 
 ## Authentication
 
-`login()` posts credentials to `/nifi-api/access/token` and stores the returned JWT on the client. The token is sent as `Authorization: Bearer <token>` on every subsequent request.
+`login()` sends your credentials to NiFi and keeps the returned token (a JWT). Every later request sends it as `Authorization: Bearer <token>`.
 
 ### Auth providers
 
-Instead of calling `login()` with hardcoded credentials, you can configure an auth provider.
-The client will automatically re-authenticate and retry when a token expires (401 response):
+An auth provider lets the client log in again by itself. When a request gets a 401, the client re-authenticates and retries it once:
 
 ```rust,no_run
 use nifi_rust_client::NifiClientBuilder;
@@ -225,29 +221,30 @@ let client = NifiClientBuilder::new("https://nifi:8443")?
 client.authenticate().await?; // installs the token without contacting the server
 ```
 
+For anything else, such as a Kerberos or OIDC exchange, implement the `AuthProvider` trait.
+
 ### Token management
 
-After a successful `login()`, the JWT can be persisted and reused across process restarts:
+You can save the token and reuse it after a restart:
 
 ```rust,no_run
 use std::fs;
 
-// Save token after login. `client.token()` returns `Option<Zeroizing<String>>`,
-// which derefs to `&str` for I/O and zeroizes on drop.
+// `client.token()` returns `Option<Zeroizing<String>>`. It derefs to `&str`
+// and wipes its memory when dropped.
 if let Some(token) = client.token().await {
     fs::write("nifi-token.txt", &*token)?;
 }
 
-// Restore on the next run instead of re-authenticating. `set_token` accepts
-// both `String` and `Zeroizing<String>` via `Into`.
+// On the next run, restore the token instead of logging in.
 let token = fs::read_to_string("nifi-token.txt")?;
 client.set_token(token).await;
 ```
 
-NiFi JWTs expire after **12 hours** by default (configurable server-side via
-`nifi.security.user.login.identity.provider.expiration`). An expired token causes any API call to
-return `NifiError::Unauthorized { .. }`. If an auth provider is configured, the client handles
-this automatically. Otherwise, re-call `login()` to obtain a fresh token:
+NiFi tokens last at most 12 hours. For LDAP and Kerberos logins you can shorten this with
+`Authentication Expiration` in NiFi's `login-identity-providers.xml`. Calls made with an expired
+token return `NifiError::Unauthorized`. With an auth provider configured, the client logs in again
+for you. Otherwise call `login()` again:
 
 ```rust,no_run
 use nifi_rust_client::NifiError;
@@ -263,7 +260,7 @@ match client.flow().get_about_info().await {
 
 ### Logging out
 
-`logout()` sends `DELETE /access/logout` to invalidate the token server-side and clears it locally. The local token is always cleared, even if the server returns an error (e.g. because the token had already expired):
+`logout()` invalidates the token on the server and always clears the local copy, even if the server returns an error:
 
 ```rust
 client.logout().await?;
@@ -272,9 +269,8 @@ client.logout().await?;
 
 ### Cluster / load balancer deployments
 
-NiFi 2.x clusters share signing key material across all nodes, so a JWT issued by any node is
-valid on every other node. This means **no sticky sessions are required** — point the client at
-a plain round-robin load balancer and tokens work cluster-wide:
+In a NiFi 2.x cluster, a token issued by one node is valid on all nodes. You can point the client
+at a plain round-robin load balancer. Sticky sessions are not needed:
 
 ```rust,no_run
 use nifi_rust_client::NifiClientBuilder;
@@ -284,28 +280,28 @@ let client = NifiClientBuilder::new("https://nifi-loadbalancer:8443")?
     .auth_provider(PasswordAuth::new("admin", "password"))
     .build()?;
 
-// The LB may route login to node1 and subsequent calls to node2 — the token is valid on both.
+// The login may go to node 1 and later calls to node 2. The token is valid on both.
 client.authenticate().await?;
 let about = client.flow().get_about_info().await?;
 ```
 
-No per-node token cache or special routing headers are needed. The existing retry logic
-(re-authenticate on 401) handles edge cases like mid-rotation key propagation delays.
+If a node briefly rejects a token while the cluster rotates its keys, the client logs in again and
+retries the request.
 
 ### Client methods
 
 | Method | Description |
 |--------|-------------|
-| `client.login(user, pass)` | `POST /access/token` — authenticate and store the JWT |
+| `client.login(user, pass)` | Log in with `POST /access/token` and store the token |
 | `client.authenticate()` | Authenticate using the configured auth provider |
-| `client.logout()` | `DELETE /access/logout` — invalidate server-side and clear local token |
-| `client.token()` | Return the current bearer token as `Option<Zeroizing<String>>` — wiped on drop (async) |
-| `client.set_token(token)` | Restore a previously obtained token; accepts `String` or `Zeroizing<String>` via `Into` (async) |
+| `client.logout()` | Invalidate the token with `DELETE /access/logout` and clear the local copy |
+| `client.token()` | Return the current token as `Option<Zeroizing<String>>` (async) |
+| `client.set_token(token)` | Use an existing token. Accepts `String` or `Zeroizing<String>` (async). |
 
 ### Request correlation
 
-Optionally emit a fresh UUIDv4 per request, both on the outgoing HTTP header and
-the per-request tracing span:
+The client can send a new UUID with every request, so you can match client and server logs.
+The same UUID is recorded on the request's tracing span:
 
 ```rust
 use nifi_rust_client::NifiClientBuilder;
@@ -318,22 +314,21 @@ let client = NifiClientBuilder::new("https://nifi.example.com:8443")?
 # }
 ```
 
-When not configured (the default), no header is sent and no span field is recorded —
-byte-identical behavior for users who don't opt in. Useful names are
-`"X-Request-Id"`, `"X-Correlation-Id"`, or any other name your observability
-stack expects.
+This is off by default. You can use any header name. `X-Request-Id` and `X-Correlation-Id` are common.
 
 ## Streaming binary downloads
 
-Endpoints returning `application/octet-stream` or `*/*` are emitted in
-two flavors: a buffered `Vec<u8>` method and a streaming `BytesStream`
-method named with a `_stream` suffix. See `examples/streaming_download.rs`
-for a worked example.
+Every endpoint that returns binary data has two methods. The plain one returns the whole body as
+`Vec<u8>`. The one ending in `_stream` returns a `BytesStream`, so you can process large downloads
+in chunks. See `examples/streaming_download.rs`.
+
+Retries only apply until the response starts. If the connection breaks during a streamed download,
+the stream ends with an error.
 
 ## Retry policy
 
-By default, failed requests are not retried (except for automatic token refresh when an auth
-provider is configured). Enable transient error retry with exponential backoff:
+By default the client does not retry failed requests, except to refresh an expired token when an
+auth provider is configured. To retry temporary errors with increasing delays:
 
 ```rust,no_run
 use nifi_rust_client::NifiClientBuilder;
@@ -349,19 +344,23 @@ let client = NifiClientBuilder::new("https://nifi:8443")?
     .build()?;
 ```
 
-This retries on HTTP 408, 429, 500, 502, 503, 504, and network errors. Non-retryable errors
-(400, 404, 409, etc.) are returned immediately.
+What is retried depends on the request, because repeating a `POST` could create something twice:
 
-Retry composes with token refresh: if a retried request gets a 401, the client refreshes the
-token (if a credential provider is configured) before continuing.
+| Request | Retried on |
+|---|---|
+| `GET`, `PUT`, `DELETE` | Network errors, HTTP 408, 429 and every 5xx status |
+| `POST` | Failure to connect, HTTP 429 and 503 |
+
+Other errors, such as 400, 404 and 409, are returned immediately. So is a response that is not
+valid JSON, because asking again would not help.
+
+If a retried request gets a 401 and an auth provider is configured, the client refreshes the token
+and continues.
 
 ## Pagination
 
-NiFi's `GET /flow/history` endpoint supports offset/count paging. The
-crate ships a `HistoryPaginator` that walks the history one page (or
-one action) at a time, hiding the offset arithmetic and the
-server-reported `total` termination check. Zero new dependencies —
-the paginator is a plain async state machine.
+`GET /flow/history` returns results in pages. `HistoryPaginator` walks them for you, one page or
+one action at a time:
 
 ```rust
 use nifi_rust_client::{NifiClientBuilder, NifiError};
@@ -394,14 +393,14 @@ async fn example() -> Result<(), NifiError> {
 }
 ```
 
-In dynamic mode, use `flow_history_dynamic(&dyn_client, filter, page_size)` instead — same return type and iteration semantics, gated on `#[cfg(feature = "dynamic")]`.
+In dynamic mode, use `flow_history_dynamic(&client, filter, page_size)`. It works the same way.
 
-On a missing `actions` or `total` field in the response, the paginator surfaces `NifiError::MissingField { path }` via the same `require!` machinery used elsewhere in the crate. Transient HTTP errors are retried per-page by `NifiClient`'s existing retry policy; the paginator adds no retry logic of its own.
+If a response lacks `actions` or `total`, the paginator returns `NifiError::MissingField`. Each page request follows the client's retry policy.
 
 ## Waiting and bulk actions
 
-For state transitions that aren't synchronous, `nifi_rust_client::wait`
-provides polling helpers with configurable timeout and backoff:
+Many NiFi changes take effect some time after the request returns. The helpers in
+`nifi_rust_client::wait` poll until the change is done or a timeout expires:
 
 ```rust,no_run
 use std::time::Duration;
@@ -422,10 +421,16 @@ async fn example(client: nifi_rust_client::NifiClient) -> Result<(), nifi_rust_c
 }
 ```
 
-Nineteen helpers are available, covering both state transitions
-(`processor_state`, `controller_service_state`, `process_group_state`,
-`process_group_controller_services_state`) and the standard NiFi
-async-request pattern of `POST` → `GET poll` → optional cleanup `DELETE`:
+These helpers wait for a component to reach a state:
+
+- `processor_state`: running, stopped or disabled.
+- `controller_service_state`: enabled or disabled.
+- `process_group_state`: every component in the group is running or stopped.
+- `process_group_controller_services_state`: every controller service in the group is enabled or
+  disabled. When enabling, services that NiFi reports as `INVALID` are not waited for.
+
+These helpers wait for a request that NiFi processes in the background. They can delete the
+finished request afterwards (`WaitConfig::cleanup`):
 
 - Parameter contexts: `parameter_context_update`, `parameter_context_validation`.
 - Provenance: `provenance_query`, `provenance_lineage`.
@@ -439,8 +444,8 @@ async-request pattern of `POST` → `GET poll` → optional cleanup `DELETE`:
 
 On timeout, all return `NifiError::Timeout { operation }`.
 
-For bulk control of a process group, `nifi_rust_client::bulk` wraps the
-native NiFi bulk endpoints:
+`nifi_rust_client::bulk` starts, stops, enables or disables everything in a process group with one
+request:
 
 ```rust,no_run
 use nifi_rust_client::bulk;
@@ -452,12 +457,11 @@ async fn example(client: nifi_rust_client::NifiClient) -> Result<(), nifi_rust_c
 }
 ```
 
-Both modules expose `*_dynamic` siblings under the `dynamic` feature flag
-for use with `DynamicClient`.
+Both modules also have a `*_dynamic` version of each function for use with `DynamicClient`.
 
 ## Resource accessors
 
-All API methods are grouped into resource structs mirroring NiFi's own API grouping. Access them via the client:
+Methods are grouped the same way as in NiFi's own API. Each group is a method on the client:
 
 ```rust
 client.flow().get_about_info().await?;
@@ -498,40 +502,43 @@ client.processgroups().get_process_group("root").await?;
 | `client.tenants()` | Tenants | 11 | 11 | 11 | 11 | 11 | 11 | 11 | 11 |
 | `client.versions()` | Versions | 14 | 14 | 14 | 14 | 15 | 20 | 20 | 20 |
 
-> Numbers indicate the endpoint count available for each accessor in that NiFi version. — means the accessor is not available in that version.
+> Each number is how many endpoints the accessor has in that NiFi version. A dash means the version does not have it.
 <!-- RESOURCE_ACCESSORS_END -->
 
 ## Error handling
 
-All methods return `Result<T, NifiError>`. Variants:
+All methods return `Result<T, NifiError>`:
 
-- `NifiError::Unauthorized { message }` — 401 response (expired token, bad credentials)
-- `NifiError::Forbidden { message }` — 403 response (insufficient permissions)
-- `NifiError::NotFound { message }` — 404 response (resource does not exist)
-- `NifiError::Conflict { message }` — 409 response (e.g. component is running)
-- `NifiError::Api { status, message }` — other non-2xx responses
-- `NifiError::Http { source }` — network or transport error
-- `NifiError::Auth { message }` — authentication failed
-- `NifiError::InvalidBaseUrl { source }` — bad base URL
-- `NifiError::InvalidCertificate { source }` — invalid CA certificate
-- `NifiError::UnsupportedVersion { detected }` — dynamic mode: unsupported NiFi version
-- `NifiError::UnsupportedEndpoint { endpoint, version }` — dynamic mode: endpoint not available on the detected server version
-- `NifiError::UnsupportedQueryParam { endpoint, param, detected_version, supported_in }` — dynamic mode: query param set to a non-`None` value on a server that does not support it
-- `NifiError::UnsupportedEnumVariant { variant, type_name, version }` — response enum variant not recognized by this client build
-- `NifiError::MissingField { path }` — end-user code asked for an `Option<T>` that turned out to be `None` (via `RequireField::require` / `require!` macro)
+| Variant | Meaning |
+|---|---|
+| `Unauthorized { message }` | HTTP 401 (expired token, bad credentials) |
+| `Forbidden { message }` | HTTP 403 (missing permission) |
+| `NotFound { message }` | HTTP 404 (the resource does not exist) |
+| `Conflict { message }` | HTTP 409 (for example, the component is running) |
+| `Api { status, message }` | Any other error status |
+| `Http { source }` | Network error, or a response that could not be read |
+| `Auth { message }` | Logging in failed |
+| `Timeout { operation }` | A `wait::` helper ran out of time |
+| `MissingField { path }` | A field you required with `require!` was `None` |
+| `Configuration { message }` | Invalid client configuration |
+| `InvalidBaseUrl { source }` | The base URL could not be parsed |
+| `InvalidCertificate { source }` | The CA certificate is not valid |
+| `UnsupportedVersion { detected }` | Dynamic mode: this NiFi version is not supported |
+| `UnsupportedEndpoint { endpoint, version }` | Dynamic mode: the server does not have this endpoint |
+| `UnsupportedQueryParam { endpoint, param, detected_version, supported_in }` | Dynamic mode: the server does not support a query parameter you set |
+| `UnsupportedEnumVariant { variant, type_name, version }` | An enum value is not supported in this NiFi version |
 
 Helper methods:
 
-- `err.status_code()` — returns `Option<u16>` for API error variants
-- `err.is_retryable()` — returns `true` for transient errors (408, 429, 5xx, network errors)
+- `err.status_code()` returns the HTTP status, if there is one.
+- `err.is_retryable()` tells you whether the error looks temporary. The client applies the stricter
+  `POST` rules from [Retry policy](#retry-policy) on top of this.
 
 ### Extracting required fields from `Option<T>`
 
-Dynamic-mode DTOs carry every field as `Option<T>` because the union of
-fields across supported NiFi versions includes values that not every
-server populates. The crate provides a `RequireField` trait and a
-`require!` macro to collapse chains of `.ok_or_else()` calls into a
-single expression:
+Most dynamic-mode fields are `Option<T>`, because not every NiFi version sends them. The
+`require!` macro and the `RequireField` trait turn a missing field into an error, so you do not
+need long chains of `.ok_or_else()`:
 
 ```rust
 use nifi_rust_client::{require, NifiClientBuilder, NifiError, RequireField};
@@ -543,14 +550,12 @@ async fn example() -> Result<(), NifiError> {
 
     let pg = client.processgroups().get_process_group("root").await?;
 
-    // Macro: walks the chain and stamps a dotted path into the error.
-    // On failure you get NifiError::MissingField { path: "component.name" }.
+    // The macro follows the fields and puts the full path into the error.
+    // If a field is missing you get NifiError::MissingField { path: "component.name" }.
     let name: &String = require!(pg.component.name);
     println!("root process group: {name}");
 
-    // Trait form: the same thing written out. When calling `.require()`
-    // directly, pass the full dotted path yourself — the macro does it
-    // for you.
+    // The same with the trait. Here you pass the path yourself.
     let component = pg.component.require("component")?;
     let _name_again: &String = component.name.require("component.name")?;
 
@@ -558,189 +563,11 @@ async fn example() -> Result<(), NifiError> {
 }
 ```
 
-The macro returns a borrow (`&T`) and expands to code that uses `?`, so
-call it from a function returning `Result<_, NifiError>`. Clone the
-result if you need an owned value.
+The macro returns a reference (`&T`), so clone the value if you need to own it. It uses `?`
+internally, so the surrounding function must return a `Result` with `NifiError`.
 
-On a missing field, both helpers return
-`NifiError::MissingField { path }` with `path` set to the dotted
-identifier chain. That variant is not retryable (`err.is_retryable()`
-returns `false`).
+Both also work in static mode.
 
-The same helpers work on static-mode `Option<T>` fields — the module
-is not mode-gated.
+## Tests
 
-### Dynamic mode version coverage
-
-<!-- markdownlint-disable MD033 -->
-
-Auto-generated by `cargo run -p nifi-openapi-gen`. Do not edit manually.
-
-<!-- INTEGRATION_COVERAGE_START -->
-**8** NiFi versions tested · **80** added-endpoint checks (80 tested) · **1** enum param checks (1 tested) · **32** field presence checks (3 tested) · **2** query param checks (2 tested)
-
-<details><summary>2.7.2 (vs 2.6.0)</summary>
-
-| Category | What | Tested |
-|----------|------|--------|
-| Added endpoint | `POST /controller-services/{id}/bulletins/clear-requests` | ✓ |
-| Added endpoint | `POST /controller/flow-analysis-rules/{id}/bulletins/clear-requests` | ✓ |
-| Added endpoint | `POST /controller/parameter-providers/{id}/bulletins/clear-requests` | ✓ |
-| Added endpoint | `POST /controller/registry-clients/{id}/bulletins/clear-requests` | ✓ |
-| Added endpoint | `POST /controller/registry-clients/{id}/config/analysis` | ✓ |
-| Added endpoint | `POST /controller/registry-clients/{id}/config/verification-requests` | ✓ |
-| Added endpoint | `DELETE /controller/registry-clients/{id}/config/verification-requests/{requestId}` | ✓ |
-| Added endpoint | `GET /controller/registry-clients/{id}/config/verification-requests/{requestId}` | ✓ |
-| Added endpoint | `GET /flow/flow-registry-client-definition/{group}/{artifact}/{version}/{type}` | ✓ |
-| Added endpoint | `GET /flow/listen-ports` | ✓ |
-| Added endpoint | `POST /flow/process-groups/{id}/bulletins/clear-requests` | ✓ |
-| Added endpoint | `POST /input-ports/{id}/bulletins/clear-requests` | ✓ |
-| Added endpoint | `POST /output-ports/{id}/bulletins/clear-requests` | ✓ |
-| Added endpoint | `POST /parameter-providers/{id}/bulletins/clear-requests` | ✓ |
-| Added endpoint | `POST /processors/{id}/bulletins/clear-requests` | ✓ |
-| Added endpoint | `POST /remote-process-groups/{id}/bulletins/clear-requests` | ✓ |
-| Added endpoint | `POST /reporting-tasks/{id}/bulletins/clear-requests` | ✓ |
-| Query param | `GET /flow/metrics/{producer}` +`flowMetricsReportingStrategy` | ✓ |
-| Field presence | `BulletinDto.stack_trace` |  |
-| Field presence | `BulletinDto.timestamp_iso` |  |
-| Field presence | `BulletinEntity.timestamp_iso` |  |
-| Field presence | `ComponentManifest.flow_registry_clients` |  |
-| Field presence | `ProcessorDto.physical_state` |  |
-| Field presence | `ProcessorEntity.physical_state` | ✓ |
-| Field presence | `PropertyDescriptor.listen_port_definition` |  |
-| Field presence | `VersionedPropertyDescriptor.listen_port_definition` |  |
-
-</details>
-
-<details><summary>2.8.0 (vs 2.7.2)</summary>
-
-| Category | What | Tested |
-|----------|------|--------|
-| Enum value | `IncludedRegistries::VersionInfo` accepted | ✓ |
-| Field presence | `ProvenanceEventDto.event_timestamp` | ✓ |
-| Field presence | `ProvenanceNodeDto.component_type` |  |
-
-</details>
-
-<details><summary>2.9.0 (vs 2.8.0)</summary>
-
-| Category | What | Tested |
-|----------|------|--------|
-| Added endpoint | `POST /connectors` | ✓ |
-| Added endpoint | `GET /connectors/{connectorId}/flow/process-groups/{processGroupId}` | ✓ |
-| Added endpoint | `GET /connectors/{connectorId}/flow/process-groups/{processGroupId}/controller-services` | ✓ |
-| Added endpoint | `DELETE /connectors/{id}` | ✓ |
-| Added endpoint | `GET /connectors/{id}` | ✓ |
-| Added endpoint | `PUT /connectors/{id}` | ✓ |
-| Added endpoint | `POST /connectors/{id}/apply-update` | ✓ |
-| Added endpoint | `GET /connectors/{id}/assets` | ✓ |
-| Added endpoint | `POST /connectors/{id}/assets` | ✓ |
-| Added endpoint | `GET /connectors/{id}/assets/{assetId}` | ✓ |
-| Added endpoint | `GET /connectors/{id}/configuration-steps` | ✓ |
-| Added endpoint | `GET /connectors/{id}/configuration-steps/{configurationStepName}` | ✓ |
-| Added endpoint | `PUT /connectors/{id}/configuration-steps/{configurationStepName}` | ✓ |
-| Added endpoint | `GET /connectors/{id}/configuration-steps/{configurationStepName}/property-groups/{propertyGroupName}/properties/{propertyName}/allowable-values` | ✓ |
-| Added endpoint | `POST /connectors/{id}/configuration-steps/{configurationStepName}/verify-config` | ✓ |
-| Added endpoint | `DELETE /connectors/{id}/configuration-steps/{configurationStepName}/verify-config/{requestId}` | ✓ |
-| Added endpoint | `GET /connectors/{id}/configuration-steps/{configurationStepName}/verify-config/{requestId}` | ✓ |
-| Added endpoint | `GET /connectors/{id}/controller-services/{controllerServiceId}/state` | ✓ |
-| Added endpoint | `POST /connectors/{id}/controller-services/{controllerServiceId}/state/clear-requests` | ✓ |
-| Added endpoint | `DELETE /connectors/{id}/drain` | ✓ |
-| Added endpoint | `POST /connectors/{id}/drain` | ✓ |
-| Added endpoint | `GET /connectors/{id}/processors/{processorId}/state` | ✓ |
-| Added endpoint | `POST /connectors/{id}/processors/{processorId}/state/clear-requests` | ✓ |
-| Added endpoint | `POST /connectors/{id}/purge-requests` | ✓ |
-| Added endpoint | `DELETE /connectors/{id}/purge-requests/{purge-request-id}` | ✓ |
-| Added endpoint | `GET /connectors/{id}/purge-requests/{purge-request-id}` | ✓ |
-| Added endpoint | `PUT /connectors/{id}/run-status` | ✓ |
-| Added endpoint | `GET /connectors/{id}/search-results` | ✓ |
-| Added endpoint | `GET /connectors/{id}/secrets` | ✓ |
-| Added endpoint | `GET /connectors/{id}/status` | ✓ |
-| Added endpoint | `DELETE /connectors/{id}/working-configuration` | ✓ |
-| Added endpoint | `GET /flow/connector-definition/{group}/{artifact}/{version}/{type}` | ✓ |
-| Added endpoint | `GET /flow/connector-types` | ✓ |
-| Added endpoint | `GET /flow/connectors` | ✓ |
-| Added endpoint | `GET /flow/steps/{group}/{artifact}/{version}/{connectorType}/{stepName}` | ✓ |
-| Field presence | `AssetReferenceDto.missing_content` |  |
-| Field presence | `ComponentManifest.connectors` |  |
-| Field presence | `ConfigVerificationResultDto.subject` |  |
-| Field presence | `CurrentUserEntity.connectors_permissions` |  |
-| Field presence | `DifferenceDto.environmental` |  |
-| Field presence | `NarDetailsEntity.connector_types` |  |
-| Field presence | `ProvenanceEventDto.connector_id` | ✓ |
-| Field presence | `VersionedControllerService.component_state` |  |
-| Field presence | `VersionedProcessor.component_state` |  |
-| Field presence | `VersionedReportingTask.component_state` |  |
-
-</details>
-
-<details><summary>2.10.0 (vs 2.9.0)</summary>
-
-| Category | What | Tested |
-|----------|------|--------|
-| Added endpoint | `GET /connectors/{connectorId}/flow/process-groups/{processGroupId}/parameter-context` | ✓ |
-| Added endpoint | `DELETE /connectors/{id}/troubleshooting` | ✓ |
-| Added endpoint | `POST /connectors/{id}/troubleshooting` | ✓ |
-| Added endpoint | `POST /versions/process-groups/{id}/branches` | ✓ |
-| Query param | `GET /process-groups/{id}/download` +`includeComponentState` | ✓ |
-
-</details>
-
-<details><summary>2.11.0 (vs 2.10.0)</summary>
-
-| Category | What | Tested |
-|----------|------|--------|
-| Added endpoint | `POST /connectors/{id}/backlog-requests` | ✓ |
-| Added endpoint | `DELETE /connectors/{id}/backlog-requests/{requestId}` | ✓ |
-| Added endpoint | `GET /connectors/{id}/backlog-requests/{requestId}` | ✓ |
-| Added endpoint | `GET /connectors/{id}/connections/{connectionId}/status/history` | ✓ |
-| Added endpoint | `POST /connectors/{id}/migration-payloads` | ✓ |
-| Added endpoint | `POST /connectors/{id}/migration-requests` | ✓ |
-| Added endpoint | `DELETE /connectors/{id}/migration-requests/{requestId}` | ✓ |
-| Added endpoint | `GET /connectors/{id}/migration-requests/{requestId}` | ✓ |
-| Added endpoint | `GET /connectors/{id}/migration-sources` | ✓ |
-| Added endpoint | `GET /connectors/{id}/process-groups/{processGroupId}/status/history` | ✓ |
-| Added endpoint | `GET /connectors/{id}/processors/{processorId}/status/history` | ✓ |
-| Added endpoint | `GET /connectors/{id}/remote-process-groups/{remoteProcessGroupId}/status/history` | ✓ |
-| Added endpoint | `POST /processors/{id}/backlog-requests` | ✓ |
-| Added endpoint | `DELETE /processors/{id}/backlog-requests/{requestId}` | ✓ |
-| Added endpoint | `GET /processors/{id}/backlog-requests/{requestId}` | ✓ |
-| Added endpoint | `PUT /versions/process-groups/{id}/rebase` | ✓ |
-| Added endpoint | `GET /versions/rebase-analysis/process-groups/{id}` | ✓ |
-| Added endpoint | `POST /versions/rebase-requests/process-groups/{id}` | ✓ |
-| Added endpoint | `DELETE /versions/rebase-requests/{id}` | ✓ |
-| Added endpoint | `GET /versions/rebase-requests/{id}` | ✓ |
-| Field presence | `ProcessorDto.supports_backlog_reporting` |  |
-
-</details>
-
-<details><summary>2.12.0 (vs 2.11.0)</summary>
-
-| Category | What | Tested |
-|----------|------|--------|
-| Added endpoint | `GET /connectors/{id}/controller-services/{controllerServiceId}` | ✓ |
-
-</details>
-
-<details><summary>2.13.0 (vs 2.12.0)</summary>
-
-| Category | What | Tested |
-|----------|------|--------|
-| Added endpoint | `GET /connectors/{id}/process-groups/{processGroupId}` | ✓ |
-| Added endpoint | `GET /connectors/{id}/process-groups/{processGroupId}/download` | ✓ |
-| Added endpoint | `PUT /flow/process-groups/{id}/sources` | ✓ |
-| Field presence | `ConnectorDto.expected_bundle` |  |
-| Field presence | `ConnectorDto.flow_evolution_status` |  |
-| Field presence | `ConnectorDto.supports_backlog_reporting` |  |
-| Field presence | `ConnectorRunStatusEntity.expected_bundle` |  |
-| Field presence | `ProcessGroupDto.resolved_execution_engine` |  |
-| Field presence | `ProcessGroupDto.stateless_flow_file_content_in_memory_heap_percentage` |  |
-| Field presence | `ProcessGroupDto.stateless_flow_file_content_in_memory_max` |  |
-| Field presence | `ProcessGroupEntity.resolved_execution_engine` |  |
-| Field presence | `ProcessGroupFlowDto.resolved_execution_engine` |  |
-| Field presence | `VersionedProcessGroup.stateless_flow_file_content_in_memory_heap_percentage` |  |
-| Field presence | `VersionedProcessGroup.stateless_flow_file_content_in_memory_max` |  |
-
-</details>
-
-<!-- INTEGRATION_COVERAGE_END -->
+[tests/COVERAGE.md](../../tests/COVERAGE.md) lists which additions of each NiFi version have an integration test.

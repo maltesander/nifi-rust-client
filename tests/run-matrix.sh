@@ -8,7 +8,7 @@ FILTER_VERSIONS=""
 for arg in "$@"; do
     case "$arg" in
         --versions=*) FILTER_VERSIONS="${arg#--versions=}" ;;
-        --versions) echo "Error: --versions requires a value (e.g. --versions=2.8.0,2.9.0)"; exit 1 ;;
+        --versions) echo "Error: --versions requires a value (e.g. --versions=2.8.0,2.9.0)" >&2; exit 1 ;;
         --help|-h)
             AVAILABLE="$(find "$SPECS_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -t. -k1,1n -k2,2n -k3,3n | tr '\n' ',' | sed 's/,$//')"
             echo "Usage: $0 [--versions=${AVAILABLE}]"
@@ -20,6 +20,7 @@ for arg in "$@"; do
             echo "  --versions=V1,V2,...  Only test these versions (comma-separated)"
             exit 0
             ;;
+        *) echo "Error: unknown argument: $arg (see --help)" >&2; exit 1 ;;
     esac
 done
 
