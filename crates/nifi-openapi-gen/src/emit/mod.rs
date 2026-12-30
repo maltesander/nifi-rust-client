@@ -2,6 +2,8 @@ mod api;
 pub mod cli;
 pub(crate) mod common;
 pub mod dynamic;
+#[allow(dead_code)] // Used by the emitter of the unified client.
+pub(crate) mod enums;
 pub mod integration;
 pub mod method;
 mod types;
