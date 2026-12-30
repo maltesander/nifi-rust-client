@@ -6,8 +6,8 @@
 //! lives only in human-readable descriptions).
 //!
 //! Every exception lives here so new NiFi quirks surface in one place. To add
-//! a new override on a version bump, append to [`ENDPOINT_OVERRIDES`] or
-//! [`FIELD_PRESENCE_OVERRIDES`].
+//! a new override on a version bump, append to [`ENDPOINT_OVERRIDES`],
+//! [`FIELD_PRESENCE_OVERRIDES`] or [`QUERY_PARAM_OVERRIDES`].
 //!
 //! Extension point: when a NiFi resource needs a positive availability test
 //! but can't be satisfied by the default sentinel (e.g. `/connectors/{id}`
@@ -59,6 +59,24 @@ pub struct FieldPresenceOverride {
     pub field_name: &'static str,
     pub reason: &'static str,
 }
+
+/// A query param whose test must not use the root group. It gets a new, empty
+/// process group instead.
+#[derive(Debug)]
+pub struct QueryParamOverride {
+    pub path: &'static str,
+    /// Name in the URL.
+    pub param: &'static str,
+    #[allow(dead_code)] // for the reader
+    pub reason: &'static str,
+}
+
+pub const QUERY_PARAM_OVERRIDES: &[QueryParamOverride] = &[QueryParamOverride {
+    path: "/process-groups/{id}/download",
+    param: "includeComponentState",
+    reason: "NiFi answers 409 if a processor in the group is running, and other tests \
+             run some in the root group at the same time.",
+}];
 
 /// Phrases in field descriptions that strongly suggest the field is only
 /// populated under certain conditions. Used by the conditional-wording scan

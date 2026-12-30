@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use super::common::{call_args, version_test};
+use super::overrides::QUERY_PARAM_OVERRIDES;
 use crate::diff::VersionDiff;
 use crate::parser::{ApiSpec, QueryParamType};
 use crate::util::{capitalize_first, wire_to_pascal};
@@ -68,7 +69,21 @@ pub fn emit_query_param_coverage_tests(
                     "client.{accessor}.{fn_name}({call_args}).await",
                     fn_name = endpoint.fn_name
                 );
-                let newer = format!("{call}.expect(\"the param should be accepted\");");
+                let needs_own_group = QUERY_PARAM_OVERRIDES
+                    .iter()
+                    .any(|o| o.path == endpoint.path && o.param == qp.name);
+                let newer = if needs_own_group {
+                    let call = call.replace("\"root\"", "&group");
+                    format!(
+                        r#"let (group, version) =
+            helpers::create_temp_process_group(&client, "nifi_rust_client_test__param").await;
+        let result = {call};
+        helpers::delete_temp_process_group(&client, &group, version).await;
+        result.expect("the param should be accepted");"#
+                    )
+                } else {
+                    format!("{call}.expect(\"the param should be accepted\");")
+                };
                 let older = format!(
                     r#"let err = {call}.unwrap_err();
         assert!(

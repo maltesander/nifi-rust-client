@@ -148,3 +148,26 @@ fn integration_coverage_content_not_empty() {
     );
     assert!(output.contains('✓'), "should mark tested rows with ✓");
 }
+
+/// NiFi refuses to export the state of a group with running processors, and other
+/// tests run some in the root group at the same time.
+#[test]
+fn component_state_is_exported_from_an_own_group() {
+    let dir = nifi_openapi_gen::specs_dir();
+    let versions = nifi_openapi_gen::util::discover_spec_versions(&dir);
+    let specs = nifi_openapi_gen::spec_set::load_specs(&dir, &versions);
+    let diffs = nifi_openapi_gen::diff_consecutive(&specs);
+    let (tests, _) = nifi_openapi_gen::emit_query_param_coverage_tests(&specs, &diffs);
+    let name = "async fn param_processgroups_export_process_group_include_component_state";
+    let test = &tests[tests.find(name).unwrap()..];
+    let newer = &test[..test.find("} else {").unwrap()];
+    assert!(
+        newer.contains("helpers::create_temp_process_group("),
+        "{newer}"
+    );
+    assert!(
+        newer.contains("helpers::delete_temp_process_group("),
+        "{newer}"
+    );
+    assert!(!newer.contains("\"root\""), "{newer}");
+}
