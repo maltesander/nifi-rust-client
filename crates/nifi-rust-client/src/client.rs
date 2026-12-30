@@ -12,6 +12,7 @@ use url::Url;
 use crate::NifiError;
 use crate::config::auth::AuthProvider;
 use crate::error::{AuthSnafu, HttpSnafu, api_error};
+use crate::url::has_dot_segment;
 
 /// `application/octet-stream` MIME type for binary upload bodies.
 const APPLICATION_OCTET_STREAM: &str = "application/octet-stream";
@@ -329,6 +330,11 @@ impl NifiClient {
         call: &Call<'_>,
         body: impl Fn(RequestBuilder) -> RequestBuilder,
     ) -> Result<Response, NifiError> {
+        if has_dot_segment(call.path) {
+            return Err(NifiError::Configuration {
+                message: format!("path parameters must not be `.` or `..`: {}", call.path),
+            });
+        }
         let mut req = self
             .http
             .request(call.method.clone(), self.api_url(call.path));

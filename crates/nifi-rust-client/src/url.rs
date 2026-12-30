@@ -1,17 +1,14 @@
-//! URL helpers for emitter-generated code.
+//! URL helpers for generated code.
 //!
-//! Path-param values are arbitrary strings (NiFi IDs are UUIDs in
-//! practice but the spec doesn't guarantee it, and downstream callers
-//! may forward untrusted values). All path-param substitutions go
-//! through [`encode_path_segment`] so a `/` or `?` in the value cannot
-//! reshape the URL.
+//! Path parameters are arbitrary strings and may come from untrusted input. The
+//! generated code encodes each one, so a `/` or `?` in the value cannot change
+//! the URL. Encoding cannot neutralize `.` and `..`, because URL parsers also
+//! resolve their encoded forms, so [`has_dot_segment`] is checked before sending.
 
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
-/// RFC 3986 path-segment "reserved" + unsafe characters. We encode
-/// every byte that would be interpreted by either `url::Url::set_path`
-/// or the server's URL parser as a structural delimiter, plus
-/// historical hostile bytes (`%`, space, `"`, `` ` ``, `<`, `>`, `\`).
+/// Bytes to encode inside a path segment: everything the client's or the
+/// server's URL parser could treat as a delimiter, plus other unsafe bytes.
 const PATH_SEGMENT: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'"')
@@ -33,21 +30,23 @@ pub fn encode_path_segment(s: &str) -> String {
     utf8_percent_encode(s, PATH_SEGMENT).to_string()
 }
 
-/// Percent-encode an arbitrary string for use as a *multi-segment* URL
-/// path value — i.e. a value that legitimately contains `/` separators
-/// (e.g. NiFi policy resources like `process-groups/root`).
+/// Percent-encode a value that legitimately contains `/` separators, such as the
+/// NiFi policy resource `process-groups/root`.
 ///
-/// Slashes are preserved as structural delimiters, but every other
-/// reserved/unsafe byte is still encoded *within* each segment, so a `?`
-/// or `#` in the value cannot reshape the URL into a query/fragment.
-///
-/// Used by emitter-generated code for path params whose OpenAPI schema
-/// declares a slash-permitting `pattern` (see `parser.rs`).
+/// Slashes are kept. Everything else is encoded per segment as in
+/// [`encode_path_segment`]. The generator uses this for path parameters whose
+/// OpenAPI `pattern` permits slashes.
 pub fn encode_path_multi_segment(s: &str) -> String {
     s.split('/')
         .map(encode_path_segment)
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// True if `path` has a `.` or `..` segment, which would be resolved and change
+/// the endpoint that is called.
+pub(crate) fn has_dot_segment(path: &str) -> bool {
+    path.split('/').any(|segment| matches!(segment, "." | ".."))
 }
 
 #[cfg(test)]
@@ -74,10 +73,12 @@ mod tests {
     }
 
     #[test]
-    fn encodes_path_traversal() {
-        assert_eq!(encode_path_segment(".."), ".."); // dots themselves are safe;
-        // the encoding rejects path separators which are what makes traversal possible.
+    fn path_traversal_is_encoded_or_detected() {
         assert_eq!(encode_path_segment("../etc/passwd"), "..%2Fetc%2Fpasswd");
+        assert!(!has_dot_segment("/processors/..%2Fetc%2Fpasswd/state"));
+        assert!(has_dot_segment("/processors/.."));
+        assert!(has_dot_segment("/processors/./state"));
+        assert!(!has_dot_segment("/processors/a..b/..."));
     }
 
     #[test]
