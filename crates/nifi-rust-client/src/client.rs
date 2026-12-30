@@ -2,7 +2,8 @@
 use std::sync::Arc;
 
 use reqwest::header::{CONTENT_TYPE, HeaderName};
-use reqwest::{Client, Method, StatusCode};
+use reqwest::multipart::{Form, Part};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use snafu::ResultExt as _;
 use tokio::sync::RwLock;
@@ -148,7 +149,10 @@ impl NifiClient {
     /// caller.
     #[tracing::instrument(skip(self), fields(request_id = tracing::field::Empty))]
     pub async fn logout(&self) -> Result<(), NifiError> {
-        let result = self.delete_inner("/access/logout").await;
+        let result = self
+            .send(&Call::new(Method::DELETE, "/access/logout", &[]), no_body)
+            .await
+            .map(|_| ());
         *self.token.write().await = None;
         if result.is_ok() {
             tracing::info!("NiFi logout successful");
@@ -320,769 +324,51 @@ impl NifiClient {
         }
     }
 
-    // ── Private helpers ───────────────────────────────────────────────────────
+    // ── Request plumbing ──────────────────────────────────────────────────────
 
-    #[tracing::instrument(skip(self), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn get<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<T, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::GET, path, self.http.get(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::deserialize(&Method::GET, path, resp).await
-        })
-        .await
-    }
-
-    #[tracing::instrument(skip(self, body), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn post<B, T>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        body: &B,
-    ) -> Result<T, NifiError>
-    where
-        B: serde::Serialize,
-        T: DeserializeOwned,
-    {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::POST, path, self.http.post(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.json(body).send().await.context(HttpSnafu)?;
-            Self::deserialize(&Method::POST, path, resp).await
-        })
-        .await
-    }
-
-    #[tracing::instrument(skip(self, body), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn put<B, T>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        body: &B,
-    ) -> Result<T, NifiError>
-    where
-        B: serde::Serialize,
-        T: DeserializeOwned,
-    {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::PUT, path, self.http.put(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.json(body).send().await.context(HttpSnafu)?;
-            Self::deserialize(&Method::PUT, path, resp).await
-        })
-        .await
-    }
-
-    /// POST with no request body; deserializes the JSON response.
-    #[tracing::instrument(skip(self), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn post_no_body<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<T, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::POST, path, self.http.post(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::deserialize(&Method::POST, path, resp).await
-        })
-        .await
-    }
-
-    /// POST with no request body; ignores the response body.
+    /// Run one API call: send it, retry as configured, and read the response.
     ///
-    /// Called by both the static per-version emitter (for POST endpoints
-    /// with no body and an empty response) and the dynamic canonical
-    /// emitter. No current NiFi 2.x spec triggers the static path, so
-    /// this helper is only reached via generated code in `$OUT_DIR` that
-    /// clippy's dead-code lint cannot see. Kept available via
-    /// `#[allow(dead_code)]` rather than deleted.
-    #[allow(dead_code)]
-    #[tracing::instrument(skip(self), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn post_void_no_body(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<(), NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::POST, path, self.http.post(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::check_void(&Method::POST, path, resp).await
-        })
-        .await
-    }
-
-    /// POST with a JSON body; ignores the response body.
-    ///
-    /// Kept available for forward compatibility — the emitter dispatch table at
-    /// `emit::method` references this helper for the `(POST, Json body, Empty response)`
-    /// combination, but no current NiFi 2.x spec triggers that path.
-    #[allow(dead_code)]
-    #[tracing::instrument(skip(self, body), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn post_void<B: serde::Serialize>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        body: &B,
-    ) -> Result<(), NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::POST, path, self.http.post(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.json(body).send().await.context(HttpSnafu)?;
-            Self::check_void(&Method::POST, path, resp).await
-        })
-        .await
-    }
-
-    /// PUT with no request body; deserializes the JSON response.
-    #[tracing::instrument(skip(self), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn put_no_body<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<T, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::PUT, path, self.http.put(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::deserialize(&Method::PUT, path, resp).await
-        })
-        .await
-    }
-
-    /// PUT with a JSON body; ignores the response body.
-    ///
-    /// Kept available for forward compatibility — the emitter dispatch table at
-    /// `emit::method` references this helper for the `(PUT, Json body, Empty response)`
-    /// combination, but no current NiFi 2.x spec triggers that path.
-    #[allow(dead_code)]
-    #[tracing::instrument(skip(self, body), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn put_void<B: serde::Serialize>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        body: &B,
-    ) -> Result<(), NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::PUT, path, self.http.put(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.json(body).send().await.context(HttpSnafu)?;
-            Self::check_void(&Method::PUT, path, resp).await
-        })
-        .await
-    }
-
-    /// PUT with no request body; ignores the response body.
-    ///
-    /// Kept available for forward compatibility — the emitter dispatch table at
-    /// `emit::method` references this helper for the `(PUT, no body, Empty response)`
-    /// combination, but no current NiFi 2.x spec triggers that path.
-    #[allow(dead_code)]
-    #[tracing::instrument(skip(self), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn put_void_no_body(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<(), NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::PUT, path, self.http.put(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::check_void(&Method::PUT, path, resp).await
-        })
-        .await
-    }
-
-    /// POST with `application/octet-stream` body.
-    ///
-    /// Used for binary upload endpoints (e.g. NAR upload).
-    /// Pass `("Filename", name)` in `extra_headers` when the endpoint
-    /// requires a filename header.
-    #[tracing::instrument(skip(self, data), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn post_octet_stream<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        data: bytes::Bytes,
-    ) -> Result<T, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::POST, path, self.http.post(self.api_url(path)))
-                .await
-                .header(CONTENT_TYPE, APPLICATION_OCTET_STREAM)
-                .body(data.clone());
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::deserialize(&Method::POST, path, resp).await
-        })
-        .await
-    }
-
-    /// POST with `multipart/form-data` body.
-    ///
-    /// Used for file-upload endpoints such as
-    /// `POST /process-groups/{id}/process-groups/upload`. Sends a single form
-    /// part named `"file"` carrying the given filename and raw bytes. The
-    /// `Content-Type` header (including the generated boundary) is set by
-    /// reqwest when `.multipart(form)` is called.
-    #[allow(dead_code)]
-    #[tracing::instrument(skip(self, data), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn post_multipart<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        filename: &str,
-        data: bytes::Bytes,
-    ) -> Result<T, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::POST, path, self.http.post(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let len = data.len() as u64;
-            let part = reqwest::multipart::Part::stream_with_length(data.clone(), len)
-                .file_name(filename.to_string());
-            let form = reqwest::multipart::Form::new().part("file", part);
-            let resp = req.multipart(form).send().await.context(HttpSnafu)?;
-            Self::deserialize(&Method::POST, path, resp).await
-        })
-        .await
-    }
-
-    /// POST `multipart/form-data` with additional text fields alongside
-    /// the `file` part.
-    ///
-    /// Used by endpoints whose multipart schema declares required text
-    /// properties beyond the file part — for example
-    /// `POST /process-groups/{id}/process-groups/upload` requires
-    /// `clientId`, `groupName`, `positionX`, and `positionY`.
-    ///
-    /// Each `(name, value)` tuple is emitted as a `form.text(...)` part
-    /// before the `file` part. The order mirrors the slice order; the
-    /// generator emits it in alphabetic order by wire name for
-    /// determinism across regenerations.
+    /// `body` attaches the request body and `read` consumes the successful
+    /// response. Both run once per attempt.
     #[tracing::instrument(
-        skip(self, text_fields, data),
-        fields(request_id = tracing::field::Empty)
+        name = "nifi_request",
+        skip_all,
+        fields(method = %call.method, path = call.path, request_id = tracing::field::Empty)
     )]
-    pub(crate) async fn post_multipart_with_fields<T: DeserializeOwned>(
+    async fn execute<T, Fut>(
         &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        text_fields: &[(&str, String)],
-        filename: &str,
-        data: bytes::Bytes,
-    ) -> Result<T, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::POST, path, self.http.post(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let mut form = reqwest::multipart::Form::new();
-            for (name, value) in text_fields {
-                form = form.text((*name).to_string(), value.clone());
-            }
-            let len = data.len() as u64;
-            let part = reqwest::multipart::Part::stream_with_length(data.clone(), len)
-                .file_name(filename.to_string());
-            form = form.part("file", part);
-            let resp = req.multipart(form).send().await.context(HttpSnafu)?;
-            Self::deserialize(&Method::POST, path, resp).await
-        })
-        .await
-    }
-
-    /// GET that ignores the response body (for endpoints with no JSON response).
-    ///
-    /// Treats 302 as success in addition to 2xx: NiFi's `GET /access/logout/complete`
-    /// responds with a redirect once the logout is complete.
-    ///
-    /// Called from generated static-emitter code; clippy cannot see those
-    /// call sites, and dynamic-only builds skip per-version emission so the
-    /// helper appears unused there.
-    #[allow(dead_code)]
-    #[tracing::instrument(skip(self), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn get_void(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<(), NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::GET, path, self.http.get(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::check_void_with_redirect(&Method::GET, path, resp).await
-        })
-        .await
-    }
-
-    /// GET with query parameters; ignores the response body.
-    ///
-    /// Called by both the static per-version emitter (for GET endpoints
-    /// with query params and an empty response) and the dynamic canonical
-    /// emitter. No current NiFi 2.x spec triggers the static path, so
-    /// this helper is only reached via generated code in `$OUT_DIR` that
-    /// clippy's dead-code lint cannot see. Kept available via
-    /// `#[allow(dead_code)]` rather than deleted.
-    #[allow(dead_code)]
-    #[tracing::instrument(skip(self, query), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn get_void_with_query(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        query: &[(&str, String)],
-    ) -> Result<(), NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(
-                    &Method::GET,
-                    path,
-                    self.http.get(self.api_url(path)).query(query),
-                )
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::check_void_with_redirect(&Method::GET, path, resp).await
-        })
-        .await
-    }
-
-    #[tracing::instrument(skip(self, query), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn get_with_query<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        query: &[(&str, String)],
-    ) -> Result<T, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(
-                    &Method::GET,
-                    path,
-                    self.http.get(self.api_url(path)).query(query),
-                )
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::deserialize(&Method::GET, path, resp).await
-        })
-        .await
-    }
-
-    /// GET returning raw text (`text/plain`).
-    #[tracing::instrument(skip(self), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn get_text(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<String, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::GET, path, self.http.get(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::text(&Method::GET, path, resp).await
-        })
-        .await
-    }
-
-    /// GET returning raw bytes (`application/octet-stream` or `*/*`).
-    #[tracing::instrument(skip(self), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn get_bytes(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<Vec<u8>, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::GET, path, self.http.get(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::bytes(&Method::GET, path, resp).await
-        })
-        .await
-    }
-
-    /// GET with query parameters returning raw bytes.
-    #[tracing::instrument(skip(self, query), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn get_bytes_with_query(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        query: &[(&str, String)],
-    ) -> Result<Vec<u8>, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(
-                    &Method::GET,
-                    path,
-                    self.http.get(self.api_url(path)).query(query),
-                )
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::bytes(&Method::GET, path, resp).await
-        })
-        .await
-    }
-
-    /// GET returning a stream of body chunks.
-    ///
-    /// The initial request is subject to the configured `AuthProvider`
-    /// (401→re-auth-once) and `RetryPolicy`. Once the response has been
-    /// accepted (status-line read, 2xx/206), the stream takes over and
-    /// transport errors during body delivery propagate directly to the
-    /// caller — they are not retried.
-    #[tracing::instrument(skip(self), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn get_bytes_stream(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<crate::BytesStream, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::GET, path, self.http.get(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::bytes_stream(&Method::GET, path, resp).await
-        })
-        .await
-    }
-
-    /// GET with query parameters returning a stream of body chunks.
-    /// See [`Self::get_bytes_stream`] for retry/streaming semantics.
-    #[tracing::instrument(skip(self, query), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn get_bytes_stream_with_query(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        query: &[(&str, String)],
-    ) -> Result<crate::BytesStream, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(
-                    &Method::GET,
-                    path,
-                    self.http.get(self.api_url(path)).query(query),
-                )
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::bytes_stream(&Method::GET, path, resp).await
-        })
-        .await
-    }
-
-    /// POST with `application/octet-stream` body; ignores the response body.
-    ///
-    /// Kept available for forward compatibility — the emitter dispatch table at
-    /// `emit::method` references this helper for the `(POST, OctetStream body, Empty response)`
-    /// combination, but no current NiFi 2.x spec triggers that path.
-    #[allow(dead_code)]
-    #[tracing::instrument(skip(self, data), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn post_void_octet_stream(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        data: bytes::Bytes,
-    ) -> Result<(), NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::POST, path, self.http.post(self.api_url(path)))
-                .await
-                .header(CONTENT_TYPE, APPLICATION_OCTET_STREAM)
-                .body(data.clone());
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::check_void(&Method::POST, path, resp).await
-        })
-        .await
-    }
-
-    /// POST with `multipart/form-data` body; ignores the response body.
-    ///
-    /// Kept available for forward compatibility — the emitter dispatch table at
-    /// `emit::method` references this helper for the `(POST, Multipart body, Empty response)`
-    /// combination, but no current NiFi 2.x spec triggers that path.
-    #[allow(dead_code)]
-    #[tracing::instrument(skip(self, data), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn post_void_multipart(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        filename: &str,
-        data: bytes::Bytes,
-    ) -> Result<(), NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::POST, path, self.http.post(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let len = data.len() as u64;
-            let part = reqwest::multipart::Part::stream_with_length(data.clone(), len)
-                .file_name(filename.to_string());
-            let form = reqwest::multipart::Form::new().part("file", part);
-            let resp = req.multipart(form).send().await.context(HttpSnafu)?;
-            Self::check_void(&Method::POST, path, resp).await
-        })
-        .await
-    }
-
-    /// POST a JSON body and return the `text/plain` response body.
-    ///
-    /// Called from generated static-emitter code; clippy cannot see those
-    /// call sites, and dynamic-only builds skip per-version emission so the
-    /// helper appears unused there.
-    #[allow(dead_code)]
-    #[tracing::instrument(skip(self, body), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn post_returning_text<B: serde::Serialize>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        body: &B,
-    ) -> Result<String, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::POST, path, self.http.post(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.json(body).send().await.context(HttpSnafu)?;
-            Self::text(&Method::POST, path, resp).await
-        })
-        .await
-    }
-
-    /// POST an `application/octet-stream` body and return the `text/plain` response body.
-    ///
-    /// Called from generated static-emitter code; clippy cannot see those
-    /// call sites, and dynamic-only builds skip per-version emission so the
-    /// helper appears unused there.
-    #[allow(dead_code)]
-    #[tracing::instrument(skip(self, data), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn post_octet_stream_returning_text(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        data: bytes::Bytes,
-    ) -> Result<String, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::POST, path, self.http.post(self.api_url(path)))
-                .await
-                .header(CONTENT_TYPE, APPLICATION_OCTET_STREAM)
-                .body(data.clone());
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::text(&Method::POST, path, resp).await
-        })
-        .await
-    }
-
-    #[tracing::instrument(skip(self, query), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn delete_returning_with_query<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        query: &[(&str, String)],
-    ) -> Result<T, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(
-                    &Method::DELETE,
-                    path,
-                    self.http.delete(self.api_url(path)).query(query),
-                )
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::deserialize(&Method::DELETE, path, resp).await
-        })
-        .await
-    }
-
-    #[tracing::instrument(skip(self, query), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn delete_with_query(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        query: &[(&str, String)],
-    ) -> Result<(), NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(
-                    &Method::DELETE,
-                    path,
-                    self.http.delete(self.api_url(path)).query(query),
-                )
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::check_void(&Method::DELETE, path, resp).await
-        })
-        .await
-    }
-
-    /// POST with a JSON body and query parameters; ignores the response body.
-    ///
-    /// Kept available for forward compatibility — the emitter dispatch table at
-    /// `emit::method` references this helper for the `(POST, any body, Empty response, query params)`
-    /// combination, but no current NiFi 2.x spec triggers that path.
-    #[allow(dead_code)]
-    #[tracing::instrument(skip(self, body, query), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn post_void_with_query<B: serde::Serialize>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        body: &B,
-        query: &[(&str, String)],
-    ) -> Result<(), NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(
-                    &Method::POST,
-                    path,
-                    self.http.post(self.api_url(path)).query(query),
-                )
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.json(body).send().await.context(HttpSnafu)?;
-            Self::check_void(&Method::POST, path, resp).await
-        })
-        .await
-    }
-
-    #[tracing::instrument(skip(self, body, query), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn post_with_query<B, T>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        body: &B,
-        query: &[(&str, String)],
+        call: Call<'_>,
+        body: impl Fn(RequestBuilder) -> RequestBuilder,
+        read: impl Fn(Response) -> Fut,
     ) -> Result<T, NifiError>
     where
-        B: serde::Serialize,
-        T: DeserializeOwned,
+        Fut: Future<Output = reqwest::Result<T>>,
     {
         self.with_retry(|| async {
-            let req = self
-                .build_request(
-                    &Method::POST,
-                    path,
-                    self.http.post(self.api_url(path)).query(query),
-                )
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.json(body).send().await.context(HttpSnafu)?;
-            Self::deserialize(&Method::POST, path, resp).await
+            let resp = self.send(&call, &body).await?;
+            read(resp).await.context(HttpSnafu)
         })
         .await
     }
 
-    /// PUT with a JSON body and query parameters; deserializes the JSON response.
-    ///
-    /// Kept available for forward compatibility — the emitter dispatch table at
-    /// `emit::method` references this helper for the `(PUT, Json body, Non-empty response, query params)`
-    /// combination, but no current NiFi 2.x spec triggers that path.
-    #[allow(dead_code)]
-    #[tracing::instrument(skip(self, body, query), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn put_with_query<B, T>(
+    /// Send a single attempt of `call` and turn error statuses into errors.
+    async fn send(
         &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-        body: &B,
-        query: &[(&str, String)],
-    ) -> Result<T, NifiError>
-    where
-        B: serde::Serialize,
-        T: DeserializeOwned,
-    {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(
-                    &Method::PUT,
-                    path,
-                    self.http.put(self.api_url(path)).query(query),
-                )
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.json(body).send().await.context(HttpSnafu)?;
-            Self::deserialize(&Method::PUT, path, resp).await
-        })
-        .await
-    }
-
-    #[tracing::instrument(skip(self), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn delete_returning<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<T, NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::DELETE, path, self.http.delete(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::deserialize(&Method::DELETE, path, resp).await
-        })
-        .await
-    }
-
-    #[tracing::instrument(skip(self), fields(request_id = tracing::field::Empty))]
-    pub(crate) async fn delete(
-        &self,
-        path: &str,
-        extra_headers: &[(&str, &str)],
-    ) -> Result<(), NifiError> {
-        self.with_retry(|| async {
-            let req = self
-                .build_request(&Method::DELETE, path, self.http.delete(self.api_url(path)))
-                .await;
-            let req = apply_extra_headers(req, extra_headers);
-            let resp = req.send().await.context(HttpSnafu)?;
-            Self::check_void(&Method::DELETE, path, resp).await
-        })
-        .await
-    }
-
-    /// Inner delete without auth retry, used by `logout` to avoid retrying
-    /// the logout call itself.
-    async fn delete_inner(&self, path: &str) -> Result<(), NifiError> {
-        let resp = self
-            .build_request(&Method::DELETE, path, self.http.delete(self.api_url(path)))
-            .await
-            .send()
-            .await
-            .context(HttpSnafu)?;
-        Self::check_void(&Method::DELETE, path, resp).await
+        call: &Call<'_>,
+        body: impl Fn(RequestBuilder) -> RequestBuilder,
+    ) -> Result<Response, NifiError> {
+        let mut req = self
+            .http
+            .request(call.method.clone(), self.api_url(call.path));
+        if !call.query.is_empty() {
+            req = req.query(call.query);
+        }
+        let mut req = self.build_request(&call.method, call.path, req).await;
+        for (name, value) in call.headers {
+            req = req.header(*name, *value);
+        }
+        let resp = body(req).send().await.context(HttpSnafu)?;
+        check_status(call, resp).await
     }
 
     /// Attach a fresh UUIDv4 to the request as the configured request-id
@@ -1093,7 +379,7 @@ impl NifiClient {
     /// `delete_inner`) and directly from `login`, which bypasses
     /// `build_request` because it runs pre-authentication with a form-encoded
     /// body.
-    fn apply_request_id(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    fn apply_request_id(&self, req: RequestBuilder) -> RequestBuilder {
         let Some(header) = self.request_id_header.as_deref() else {
             return req;
         };
@@ -1109,8 +395,8 @@ impl NifiClient {
         &self,
         method: &Method,
         path: &str,
-        req: reqwest::RequestBuilder,
-    ) -> reqwest::RequestBuilder {
+        req: RequestBuilder,
+    ) -> RequestBuilder {
         let req = self.apply_request_id(req);
         tracing::debug!(method = %method, path, "NiFi API request");
 
@@ -1130,91 +416,573 @@ impl NifiClient {
         req
     }
 
-    async fn deserialize<T: DeserializeOwned>(
-        method: &Method,
-        path: &str,
-        resp: reqwest::Response,
-    ) -> Result<T, NifiError> {
-        let resp = handle_response_status(method, path, resp).await?;
-        resp.json::<T>().await.context(HttpSnafu)
-    }
-
-    /// Check a void response (no JSON body expected). Returns `Ok(())` on success,
-    /// or the appropriate error.
-    async fn check_void(
-        method: &Method,
-        path: &str,
-        resp: reqwest::Response,
-    ) -> Result<(), NifiError> {
-        handle_response_status(method, path, resp).await?;
-        Ok(())
-    }
-
-    /// Read a raw `text/plain` (or equivalent) response body as a `String`.
-    async fn text(
-        method: &Method,
-        path: &str,
-        resp: reqwest::Response,
-    ) -> Result<String, NifiError> {
-        let resp = handle_response_status(method, path, resp).await?;
-        resp.text().await.context(HttpSnafu)
-    }
-
-    /// Read a raw `application/octet-stream` (or equivalent) response body as bytes.
-    async fn bytes(
-        method: &Method,
-        path: &str,
-        resp: reqwest::Response,
-    ) -> Result<Vec<u8>, NifiError> {
-        let resp = handle_response_status(method, path, resp).await?;
-        let b = resp.bytes().await.context(HttpSnafu)?;
-        Ok(b.to_vec())
-    }
-
-    /// Turn a successful `application/octet-stream` (or `*/*`) response into
-    /// a [`crate::BytesStream`]. Non-2xx status codes are converted into the
-    /// same `NifiError` shape that [`Self::bytes`] produces.
-    async fn bytes_stream(
-        method: &Method,
-        path: &str,
-        resp: reqwest::Response,
-    ) -> Result<crate::BytesStream, NifiError> {
-        use futures_util::TryStreamExt;
-        let resp = handle_response_status(method, path, resp).await?;
-        let s = resp
-            .bytes_stream()
-            .map_err(|source| NifiError::Http { source });
-        Ok(Box::pin(s))
-    }
-
-    /// Like `check_void`, but also treats 302 as success.
-    ///
-    /// Does NOT delegate to [`handle_response_status`] because its
-    /// success predicate also admits `StatusCode::FOUND` (302). Keeping
-    /// the redirect semantics out of the shared helper means
-    /// [`handle_response_status`] stays a plain "2xx-or-error" gate.
-    async fn check_void_with_redirect(
-        method: &Method,
-        path: &str,
-        resp: reqwest::Response,
-    ) -> Result<(), NifiError> {
-        let status = resp.status();
-        tracing::debug!(method = %method, path, status = status.as_u16(), "NiFi API response");
-        if status.is_success() || status == StatusCode::FOUND {
-            return Ok(());
-        }
-        let body = resp.text().await.unwrap_or_else(|_| status.to_string());
-        let logged_body = truncate_for_log(&body);
-        tracing::debug!(method = %method, path, status = status.as_u16(), body = %logged_body, "NiFi API raw error body");
-        let message = extract_error_message(&body);
-        tracing::warn!(method = %method, path, status = status.as_u16(), %message, "NiFi API error");
-        Err(crate::error::api_error(status.as_u16(), message))
-    }
-
     pub(crate) fn api_url(&self, path: &str) -> Url {
         let mut url = self.base_url.clone();
         url.set_path(&format!("/nifi-api{path}"));
         url
+    }
+}
+
+/// The fixed parts of one API request, shared by every attempt.
+struct Call<'a> {
+    method: Method,
+    path: &'a str,
+    headers: &'a [(&'a str, &'a str)],
+    query: &'a [(&'a str, String)],
+    /// Treat a 302 response as success, see [`NifiClient::get_void`].
+    accept_found: bool,
+}
+
+impl<'a> Call<'a> {
+    fn new(method: Method, path: &'a str, headers: &'a [(&'a str, &'a str)]) -> Self {
+        Self {
+            method,
+            path,
+            headers,
+            query: &[],
+            accept_found: false,
+        }
+    }
+
+    fn query(mut self, query: &'a [(&'a str, String)]) -> Self {
+        self.query = query;
+        self
+    }
+
+    fn accept_found(mut self) -> Self {
+        self.accept_found = true;
+        self
+    }
+}
+
+// Request bodies, passed to `NifiClient::execute` as builder functions so that
+// every retry attempt gets a fresh body.
+
+fn no_body(req: RequestBuilder) -> RequestBuilder {
+    req
+}
+
+fn octet_stream(data: &bytes::Bytes) -> impl Fn(RequestBuilder) -> RequestBuilder {
+    move |req| {
+        req.header(CONTENT_TYPE, APPLICATION_OCTET_STREAM)
+            .body(data.clone())
+    }
+}
+
+/// A multipart form with the text fields first, then a part named `file`.
+/// reqwest sets the `Content-Type` header, including the boundary.
+fn multipart(
+    text_fields: &[(&str, String)],
+    filename: &str,
+    data: &bytes::Bytes,
+) -> impl Fn(RequestBuilder) -> RequestBuilder {
+    move |req| {
+        let mut form = Form::new();
+        for (name, value) in text_fields {
+            form = form.text((*name).to_string(), value.clone());
+        }
+        let part = Part::stream_with_length(data.clone(), data.len() as u64)
+            .file_name(filename.to_string());
+        req.multipart(form.part("file", part))
+    }
+}
+
+// Response readers, passed to `NifiClient::execute`.
+
+async fn discard(_: Response) -> reqwest::Result<()> {
+    Ok(())
+}
+
+async fn read_bytes(resp: Response) -> reqwest::Result<Vec<u8>> {
+    Ok(resp.bytes().await?.to_vec())
+}
+
+async fn read_stream(resp: Response) -> reqwest::Result<crate::BytesStream> {
+    use futures_util::TryStreamExt as _;
+    let stream = resp
+        .bytes_stream()
+        .map_err(|source| NifiError::Http { source });
+    Ok(Box::pin(stream))
+}
+
+/// HTTP helpers called by the generated endpoint methods.
+///
+/// The generator picks a helper from the HTTP method, body kind, response kind
+/// and presence of query parameters. Some combinations occur in no current
+/// NiFi spec, or only in one of static and dynamic mode, so `dead_code` is
+/// allowed for the whole block.
+#[allow(dead_code)]
+impl NifiClient {
+    /// GET with a JSON response.
+    pub(crate) async fn get<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<T, NifiError> {
+        self.execute(
+            Call::new(Method::GET, path, extra_headers),
+            no_body,
+            Response::json,
+        )
+        .await
+    }
+
+    /// GET with query parameters and a JSON response.
+    pub(crate) async fn get_with_query<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        query: &[(&str, String)],
+    ) -> Result<T, NifiError> {
+        self.execute(
+            Call::new(Method::GET, path, extra_headers).query(query),
+            no_body,
+            Response::json,
+        )
+        .await
+    }
+
+    /// GET that ignores the response body.
+    ///
+    /// Also accepts a 302, which NiFi returns for `GET /access/logout/complete`.
+    /// reqwest follows redirects by default, so the 302 is only visible here when
+    /// it has no `Location` header. Otherwise the status of the redirect target
+    /// decides.
+    pub(crate) async fn get_void(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(), NifiError> {
+        self.execute(
+            Call::new(Method::GET, path, extra_headers).accept_found(),
+            no_body,
+            discard,
+        )
+        .await
+    }
+
+    /// Like [`Self::get_void`], with query parameters.
+    pub(crate) async fn get_void_with_query(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        query: &[(&str, String)],
+    ) -> Result<(), NifiError> {
+        self.execute(
+            Call::new(Method::GET, path, extra_headers)
+                .query(query)
+                .accept_found(),
+            no_body,
+            discard,
+        )
+        .await
+    }
+
+    /// GET with a `text/plain` response.
+    pub(crate) async fn get_text(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<String, NifiError> {
+        self.execute(
+            Call::new(Method::GET, path, extra_headers),
+            no_body,
+            Response::text,
+        )
+        .await
+    }
+
+    /// GET with a binary response, buffered in memory.
+    pub(crate) async fn get_bytes(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<Vec<u8>, NifiError> {
+        self.execute(
+            Call::new(Method::GET, path, extra_headers),
+            no_body,
+            read_bytes,
+        )
+        .await
+    }
+
+    /// GET with query parameters and a buffered binary response.
+    pub(crate) async fn get_bytes_with_query(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        query: &[(&str, String)],
+    ) -> Result<Vec<u8>, NifiError> {
+        self.execute(
+            Call::new(Method::GET, path, extra_headers).query(query),
+            no_body,
+            read_bytes,
+        )
+        .await
+    }
+
+    /// GET with a binary response, returned as a stream of chunks.
+    ///
+    /// Authentication and transient retries apply until the response status has
+    /// been accepted. Errors while the body is streaming go to the caller and are
+    /// not retried.
+    pub(crate) async fn get_bytes_stream(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<crate::BytesStream, NifiError> {
+        self.execute(
+            Call::new(Method::GET, path, extra_headers),
+            no_body,
+            read_stream,
+        )
+        .await
+    }
+
+    /// Like [`Self::get_bytes_stream`], with query parameters.
+    pub(crate) async fn get_bytes_stream_with_query(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        query: &[(&str, String)],
+    ) -> Result<crate::BytesStream, NifiError> {
+        self.execute(
+            Call::new(Method::GET, path, extra_headers).query(query),
+            no_body,
+            read_stream,
+        )
+        .await
+    }
+
+    /// POST with a JSON body and a JSON response.
+    pub(crate) async fn post<B: serde::Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body: &B,
+    ) -> Result<T, NifiError> {
+        self.execute(
+            Call::new(Method::POST, path, extra_headers),
+            |req| req.json(body),
+            Response::json,
+        )
+        .await
+    }
+
+    /// POST with a JSON body, query parameters and a JSON response.
+    pub(crate) async fn post_with_query<B: serde::Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body: &B,
+        query: &[(&str, String)],
+    ) -> Result<T, NifiError> {
+        self.execute(
+            Call::new(Method::POST, path, extra_headers).query(query),
+            |req| req.json(body),
+            Response::json,
+        )
+        .await
+    }
+
+    /// POST with a JSON body that ignores the response body.
+    pub(crate) async fn post_void<B: serde::Serialize>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body: &B,
+    ) -> Result<(), NifiError> {
+        self.execute(
+            Call::new(Method::POST, path, extra_headers),
+            |req| req.json(body),
+            discard,
+        )
+        .await
+    }
+
+    /// POST with a JSON body and query parameters that ignores the response body.
+    pub(crate) async fn post_void_with_query<B: serde::Serialize>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body: &B,
+        query: &[(&str, String)],
+    ) -> Result<(), NifiError> {
+        self.execute(
+            Call::new(Method::POST, path, extra_headers).query(query),
+            |req| req.json(body),
+            discard,
+        )
+        .await
+    }
+
+    /// POST without a body, with a JSON response.
+    pub(crate) async fn post_no_body<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<T, NifiError> {
+        self.execute(
+            Call::new(Method::POST, path, extra_headers),
+            no_body,
+            Response::json,
+        )
+        .await
+    }
+
+    /// POST without a body that ignores the response body.
+    pub(crate) async fn post_void_no_body(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(), NifiError> {
+        self.execute(
+            Call::new(Method::POST, path, extra_headers),
+            no_body,
+            discard,
+        )
+        .await
+    }
+
+    /// POST with a JSON body and a `text/plain` response.
+    pub(crate) async fn post_returning_text<B: serde::Serialize>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body: &B,
+    ) -> Result<String, NifiError> {
+        self.execute(
+            Call::new(Method::POST, path, extra_headers),
+            |req| req.json(body),
+            Response::text,
+        )
+        .await
+    }
+
+    /// POST with a binary body and a JSON response.
+    pub(crate) async fn post_octet_stream<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        data: bytes::Bytes,
+    ) -> Result<T, NifiError> {
+        self.execute(
+            Call::new(Method::POST, path, extra_headers),
+            octet_stream(&data),
+            Response::json,
+        )
+        .await
+    }
+
+    /// POST with a binary body that ignores the response body.
+    pub(crate) async fn post_void_octet_stream(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        data: bytes::Bytes,
+    ) -> Result<(), NifiError> {
+        self.execute(
+            Call::new(Method::POST, path, extra_headers),
+            octet_stream(&data),
+            discard,
+        )
+        .await
+    }
+
+    /// POST with a binary body and a `text/plain` response.
+    pub(crate) async fn post_octet_stream_returning_text(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        data: bytes::Bytes,
+    ) -> Result<String, NifiError> {
+        self.execute(
+            Call::new(Method::POST, path, extra_headers),
+            octet_stream(&data),
+            Response::text,
+        )
+        .await
+    }
+
+    /// POST of one file as `multipart/form-data`, with a JSON response.
+    pub(crate) async fn post_multipart<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        filename: &str,
+        data: bytes::Bytes,
+    ) -> Result<T, NifiError> {
+        self.execute(
+            Call::new(Method::POST, path, extra_headers),
+            multipart(&[], filename, &data),
+            Response::json,
+        )
+        .await
+    }
+
+    /// Like [`Self::post_multipart`], with text fields sent before the file part.
+    pub(crate) async fn post_multipart_with_fields<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        text_fields: &[(&str, String)],
+        filename: &str,
+        data: bytes::Bytes,
+    ) -> Result<T, NifiError> {
+        self.execute(
+            Call::new(Method::POST, path, extra_headers),
+            multipart(text_fields, filename, &data),
+            Response::json,
+        )
+        .await
+    }
+
+    /// Like [`Self::post_multipart`], ignoring the response body.
+    pub(crate) async fn post_void_multipart(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        filename: &str,
+        data: bytes::Bytes,
+    ) -> Result<(), NifiError> {
+        self.execute(
+            Call::new(Method::POST, path, extra_headers),
+            multipart(&[], filename, &data),
+            discard,
+        )
+        .await
+    }
+
+    /// PUT with a JSON body and a JSON response.
+    pub(crate) async fn put<B: serde::Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body: &B,
+    ) -> Result<T, NifiError> {
+        self.execute(
+            Call::new(Method::PUT, path, extra_headers),
+            |req| req.json(body),
+            Response::json,
+        )
+        .await
+    }
+
+    /// PUT with a JSON body, query parameters and a JSON response.
+    pub(crate) async fn put_with_query<B: serde::Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body: &B,
+        query: &[(&str, String)],
+    ) -> Result<T, NifiError> {
+        self.execute(
+            Call::new(Method::PUT, path, extra_headers).query(query),
+            |req| req.json(body),
+            Response::json,
+        )
+        .await
+    }
+
+    /// PUT with a JSON body that ignores the response body.
+    pub(crate) async fn put_void<B: serde::Serialize>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body: &B,
+    ) -> Result<(), NifiError> {
+        self.execute(
+            Call::new(Method::PUT, path, extra_headers),
+            |req| req.json(body),
+            discard,
+        )
+        .await
+    }
+
+    /// PUT without a body, with a JSON response.
+    pub(crate) async fn put_no_body<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<T, NifiError> {
+        self.execute(
+            Call::new(Method::PUT, path, extra_headers),
+            no_body,
+            Response::json,
+        )
+        .await
+    }
+
+    /// PUT without a body that ignores the response body.
+    pub(crate) async fn put_void_no_body(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(), NifiError> {
+        self.execute(
+            Call::new(Method::PUT, path, extra_headers),
+            no_body,
+            discard,
+        )
+        .await
+    }
+
+    /// DELETE that ignores the response body.
+    pub(crate) async fn delete(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(), NifiError> {
+        self.execute(
+            Call::new(Method::DELETE, path, extra_headers),
+            no_body,
+            discard,
+        )
+        .await
+    }
+
+    /// DELETE with query parameters that ignores the response body.
+    pub(crate) async fn delete_with_query(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        query: &[(&str, String)],
+    ) -> Result<(), NifiError> {
+        self.execute(
+            Call::new(Method::DELETE, path, extra_headers).query(query),
+            no_body,
+            discard,
+        )
+        .await
+    }
+
+    /// DELETE with a JSON response.
+    pub(crate) async fn delete_returning<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<T, NifiError> {
+        self.execute(
+            Call::new(Method::DELETE, path, extra_headers),
+            no_body,
+            Response::json,
+        )
+        .await
+    }
+
+    /// DELETE with query parameters and a JSON response.
+    pub(crate) async fn delete_returning_with_query<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        query: &[(&str, String)],
+    ) -> Result<T, NifiError> {
+        self.execute(
+            Call::new(Method::DELETE, path, extra_headers).query(query),
+            no_body,
+            Response::json,
+        )
+        .await
     }
 }
 
@@ -1237,27 +1005,12 @@ fn token_handle_eq(a: &Option<TokenHandle>, b: &Option<TokenHandle>) -> bool {
     }
 }
 
-/// Shared preamble for response helpers.
-///
-/// Emits the single `tracing::debug!` response line every helper used
-/// to emit inline, and on non-2xx statuses consumes the body, logs the
-/// raw body at `debug!` plus the extracted message at `warn!`, and
-/// returns `Err(NifiError::Api)`. On 2xx the response is handed back to
-/// the caller so it can read the body however it needs (json / text /
-/// bytes / stream).
-///
-/// [`NifiClient::check_void_with_redirect`] deliberately does NOT
-/// delegate here — its success predicate admits `StatusCode::FOUND`
-/// (302) in addition to 2xx, and folding that branch into the shared
-/// helper would leak redirect semantics into every caller.
-async fn handle_response_status(
-    method: &Method,
-    path: &str,
-    resp: reqwest::Response,
-) -> Result<reqwest::Response, NifiError> {
+/// Pass successful responses through and turn everything else into an error.
+async fn check_status(call: &Call<'_>, resp: Response) -> Result<Response, NifiError> {
+    let Call { method, path, .. } = call;
     let status = resp.status();
     tracing::debug!(method = %method, path, status = status.as_u16(), "NiFi API response");
-    if status.is_success() {
+    if status.is_success() || (call.accept_found && status == StatusCode::FOUND) {
         return Ok(resp);
     }
     let body = resp.text().await.unwrap_or_else(|_| status.to_string());
@@ -1298,18 +1051,6 @@ pub(crate) fn truncate_for_log(body: &str) -> std::borrow::Cow<'_, str> {
         &body[..cut],
         body.len()
     ))
-}
-
-/// Apply a fold of `(name, value)` header pairs to a `RequestBuilder`.
-/// Kept as a free helper so HTTP methods stay one-liners after the refactor.
-fn apply_extra_headers(
-    mut req: reqwest::RequestBuilder,
-    extra: &[(&str, &str)],
-) -> reqwest::RequestBuilder {
-    for (name, value) in extra {
-        req = req.header(*name, *value);
-    }
-    req
 }
 
 /// Extract a human-readable message from a NiFi error response body.
