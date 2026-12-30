@@ -87,7 +87,11 @@ pub struct NifiClientBuilder {
     proxied_entities_chain: Option<String>,
     retry_policy: Option<crate::config::retry::RetryPolicy>,
     request_id_header: Option<String>,
+    max_response_size: u64,
 }
+
+/// Far above every real answer, even the export of a very large flow.
+const DEFAULT_MAX_RESPONSE_SIZE: u64 = 256 * 1024 * 1024;
 
 impl std::fmt::Debug for NifiClientBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -116,7 +120,8 @@ impl std::fmt::Debug for NifiClientBuilder {
             )
             .field("proxied_entities_chain", &self.proxied_entities_chain)
             .field("retry_policy", &self.retry_policy)
-            .field("request_id_header", &self.request_id_header);
+            .field("request_id_header", &self.request_id_header)
+            .field("max_response_size", &self.max_response_size);
         s.finish()
     }
 }
@@ -145,6 +150,7 @@ impl NifiClientBuilder {
             proxied_entities_chain: None,
             retry_policy: None,
             request_id_header: None,
+            max_response_size: DEFAULT_MAX_RESPONSE_SIZE,
         })
     }
 
@@ -154,6 +160,17 @@ impl NifiClientBuilder {
     /// response body is fully received.
     pub fn timeout(mut self, duration: Duration) -> Self {
         self.timeout = Some(duration);
+        self
+    }
+
+    /// Set the largest JSON or text response that is accepted, in bytes. The default
+    /// is 256 MiB.
+    ///
+    /// A larger response is [`NifiError::ResponseTooLarge`], so that a broken server
+    /// cannot fill the memory. Binary content such as a FlowFile has no limit. Use
+    /// the `_stream` methods if it may be large.
+    pub fn max_response_size(mut self, bytes: u64) -> Self {
+        self.max_response_size = bytes;
         self
     }
 
@@ -321,6 +338,7 @@ impl NifiClientBuilder {
             self.retry_policy,
             self.request_id_header,
             has_client_identity,
+            self.max_response_size,
         ))
     }
 }

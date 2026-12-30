@@ -90,6 +90,16 @@ pub enum NifiError {
         version: String,
     },
 
+    /// The response is larger than the limit of the client.
+    ///
+    /// NiFi may have done the work. Raise the limit with
+    /// [`NifiClientBuilder::max_response_size`](crate::NifiClientBuilder::max_response_size).
+    #[snafu(display("The response is larger than the limit of {limit} bytes"))]
+    ResponseTooLarge {
+        /// The configured limit in bytes.
+        limit: u64,
+    },
+
     /// The server does not have this endpoint. The request was not sent.
     #[snafu(display("{endpoint} is not available in NiFi {server_version}, only in {available}"))]
     UnsupportedEndpoint {

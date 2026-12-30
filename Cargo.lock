@@ -1015,6 +1015,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-util",
+ "http",
  "nifi-openapi-gen",
  "percent-encoding",
  "regex",

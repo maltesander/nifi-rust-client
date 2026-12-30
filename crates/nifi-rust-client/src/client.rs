@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use reqwest::header::{CONTENT_TYPE, HeaderName};
 use reqwest::multipart::{Form, Part};
-use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
+use reqwest::{Client, Method, RequestBuilder, Response, ResponseBuilderExt as _, StatusCode};
 use serde::de::DeserializeOwned;
 use snafu::ResultExt as _;
 use tokio::sync::RwLock;
@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::NifiError;
 use crate::config::auth::AuthProvider;
-use crate::error::{AuthSnafu, HttpSnafu, api_error};
+use crate::error::{AuthSnafu, HttpSnafu, ResponseTooLargeSnafu, api_error};
 use crate::url::{Redacted, has_dot_segment};
 
 /// `application/octet-stream` MIME type for binary upload bodies.
@@ -41,6 +41,7 @@ pub struct NifiClient {
     retry_policy: Option<crate::config::retry::RetryPolicy>,
     request_id_header: Option<String>,
     has_client_identity: bool,
+    max_response_size: u64,
     auth_lock: Arc<tokio::sync::Mutex<Option<FailedLogin>>>,
     server_version: Arc<crate::version::ServerVersion>,
 }
@@ -56,6 +57,7 @@ impl Clone for NifiClient {
             retry_policy: self.retry_policy.clone(),
             request_id_header: self.request_id_header.clone(),
             has_client_identity: self.has_client_identity,
+            max_response_size: self.max_response_size,
             auth_lock: Arc::clone(&self.auth_lock),
             server_version: Arc::clone(&self.server_version),
         }
@@ -79,6 +81,7 @@ impl std::fmt::Debug for NifiClient {
 
 impl NifiClient {
     /// Construct a client from pre-built parts. Used by [`crate::NifiClientBuilder`].
+    #[allow(clippy::too_many_arguments)] // one caller
     pub(crate) fn from_parts(
         base_url: Url,
         http: Client,
@@ -87,6 +90,7 @@ impl NifiClient {
         retry_policy: Option<crate::config::retry::RetryPolicy>,
         request_id_header: Option<String>,
         has_client_identity: bool,
+        max_response_size: u64,
     ) -> Self {
         Self {
             base_url,
@@ -97,6 +101,7 @@ impl NifiClient {
             retry_policy,
             request_id_header,
             has_client_identity,
+            max_response_size,
             auth_lock: Arc::new(tokio::sync::Mutex::new(None)),
             server_version: Arc::default(),
         }
@@ -317,14 +322,14 @@ impl NifiClient {
         &self,
         call: Call<'_>,
         body: impl Fn(RequestBuilder) -> RequestBuilder,
-        read: impl Fn(Response) -> Fut,
+        read: impl Fn(Response, u64) -> Fut,
     ) -> Result<T, NifiError>
     where
-        Fut: Future<Output = reqwest::Result<T>>,
+        Fut: Future<Output = Result<T, NifiError>>,
     {
         self.with_retry(&call.method, || async {
             let resp = self.send(&call, &body).await?;
-            read(resp).await.context(HttpSnafu)
+            read(resp, self.max_response_size).await
         })
         .await
     }
@@ -469,17 +474,52 @@ fn multipart(
     }
 }
 
-// Response readers, passed to `NifiClient::execute`.
+// Response readers, passed to `NifiClient::execute` with the limit from
+// `NifiClientBuilder::max_response_size`. Binary content has no limit.
 
-async fn discard(_: Response) -> reqwest::Result<()> {
+async fn discard(_: Response, _limit: u64) -> Result<(), NifiError> {
     Ok(())
 }
 
-async fn read_bytes(resp: Response) -> reqwest::Result<Vec<u8>> {
-    Ok(resp.bytes().await?.to_vec())
+async fn read_json<T: DeserializeOwned>(resp: Response, limit: u64) -> Result<T, NifiError> {
+    let resp = receive(resp, limit).await?;
+    resp.json().await.context(HttpSnafu)
 }
 
-async fn read_stream(resp: Response) -> reqwest::Result<crate::BytesStream> {
+async fn read_text(resp: Response, limit: u64) -> Result<String, NifiError> {
+    let resp = receive(resp, limit).await?;
+    resp.text().await.context(HttpSnafu)
+}
+
+/// Receive the whole body, at most `limit` bytes, and return the same response with
+/// the body in memory.
+async fn receive(mut resp: Response, limit: u64) -> Result<Response, NifiError> {
+    if resp.content_length().is_some_and(|length| length > limit) {
+        return ResponseTooLargeSnafu { limit }.fail();
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.context(HttpSnafu)? {
+        if (body.len() + chunk.len()) as u64 > limit {
+            return ResponseTooLargeSnafu { limit }.fail();
+        }
+        body.extend_from_slice(&chunk);
+    }
+    // Keep what reqwest reads later: the headers name the charset, and the URL is
+    // part of error messages.
+    let (mut parts, ()) = http::Response::builder()
+        .url(resp.url().clone())
+        .body(())
+        .unwrap_or_default()
+        .into_parts();
+    parts.headers = std::mem::take(resp.headers_mut());
+    Ok(http::Response::from_parts(parts, body).into())
+}
+
+async fn read_bytes(resp: Response, _limit: u64) -> Result<Vec<u8>, NifiError> {
+    Ok(resp.bytes().await.context(HttpSnafu)?.to_vec())
+}
+
+async fn read_stream(resp: Response, _limit: u64) -> Result<crate::BytesStream, NifiError> {
     use futures_util::TryStreamExt as _;
     let stream = resp
         .bytes_stream()
@@ -503,7 +543,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::GET, path, extra_headers),
             no_body,
-            Response::json,
+            read_json,
         )
         .await
     }
@@ -518,7 +558,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::GET, path, extra_headers).query(query),
             no_body,
-            Response::json,
+            read_json,
         )
         .await
     }
@@ -568,7 +608,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::GET, path, extra_headers),
             no_body,
-            Response::text,
+            read_text,
         )
         .await
     }
@@ -645,7 +685,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::POST, path, extra_headers),
             |req| req.json(body),
-            Response::json,
+            read_json,
         )
         .await
     }
@@ -661,7 +701,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::POST, path, extra_headers).query(query),
             |req| req.json(body),
-            Response::json,
+            read_json,
         )
         .await
     }
@@ -706,7 +746,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::POST, path, extra_headers),
             no_body,
-            Response::json,
+            read_json,
         )
         .await
     }
@@ -735,7 +775,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::POST, path, extra_headers),
             |req| req.json(body),
-            Response::text,
+            read_text,
         )
         .await
     }
@@ -750,7 +790,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::POST, path, extra_headers),
             octet_stream(&data),
-            Response::json,
+            read_json,
         )
         .await
     }
@@ -780,7 +820,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::POST, path, extra_headers),
             octet_stream(&data),
-            Response::text,
+            read_text,
         )
         .await
     }
@@ -796,7 +836,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::POST, path, extra_headers),
             multipart(&[], filename, &data),
-            Response::json,
+            read_json,
         )
         .await
     }
@@ -813,7 +853,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::POST, path, extra_headers),
             multipart(text_fields, filename, &data),
-            Response::json,
+            read_json,
         )
         .await
     }
@@ -844,7 +884,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::PUT, path, extra_headers),
             |req| req.json(body),
-            Response::json,
+            read_json,
         )
         .await
     }
@@ -860,7 +900,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::PUT, path, extra_headers).query(query),
             |req| req.json(body),
-            Response::json,
+            read_json,
         )
         .await
     }
@@ -889,7 +929,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::PUT, path, extra_headers),
             no_body,
-            Response::json,
+            read_json,
         )
         .await
     }
@@ -946,7 +986,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::DELETE, path, extra_headers),
             no_body,
-            Response::json,
+            read_json,
         )
         .await
     }
@@ -961,7 +1001,7 @@ impl NifiClient {
         self.execute(
             Call::new(Method::DELETE, path, extra_headers).query(query),
             no_body,
-            Response::json,
+            read_json,
         )
         .await
     }
@@ -1125,6 +1165,7 @@ mod tests {
                 None,
                 None,
                 has_client_identity,
+                u64::MAX,
             );
             let req = http.get("https://nifi.example");
             let _ = client.build_request(&super::Method::GET, "/", req).await;

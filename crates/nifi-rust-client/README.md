@@ -100,7 +100,7 @@ client.authenticate().await?;
 ```
 
 There are also providers for a fixed password or token, and you can write your own. Client
-certificates, proxies and timeouts are set on the
+certificates, proxies, timeouts and the largest accepted response are set on the
 [builder](https://docs.rs/nifi-rust-client/latest/nifi_rust_client/struct.NifiClientBuilder.html).
 
 ## More

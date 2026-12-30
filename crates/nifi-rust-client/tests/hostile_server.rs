@@ -121,3 +121,82 @@ async fn wait_timeout_ends_a_request_that_hangs() {
     assert!(matches!(error, NifiError::Timeout { .. }), "{error:?}");
     assert!(start.elapsed() < Duration::from_secs(10));
 }
+
+/// A server that sends `head` and then endless data until the client hangs up.
+async fn endless_server(head: &'static str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = [0; 4096];
+            let _ = socket.read(&mut request).await;
+            let _ = socket.write_all(head.as_bytes()).await;
+            while socket.write_all(&[b' '; 4096]).await.is_ok() {}
+        }
+    });
+    url
+}
+
+#[tokio::test]
+async fn json_and_text_responses_are_limited() {
+    for head in [
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 99999999999\r\n\r\n",
+    ] {
+        let url = endless_server(head).await;
+        let client = NifiClientBuilder::new(&url)
+            .unwrap()
+            .max_response_size(100_000)
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let flow = client.flow();
+        for error in [
+            flow.get_about_info().await.unwrap_err(),
+            flow.generate_client_id().await.unwrap_err(),
+        ] {
+            assert!(
+                matches!(error, NifiError::ResponseTooLarge { limit: 100_000 }),
+                "{error:?}"
+            );
+            assert!(!error.is_retryable());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_response_of_exactly_the_limit_is_accepted() {
+    let server = MockServer::start().await;
+    let body = r#"{"about":{"version":"2.9.0"}}"#;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/json"))
+        .mount(&server)
+        .await;
+    for (limit, fits) in [(body.len(), true), (body.len() - 1, false)] {
+        let client = NifiClientBuilder::new(&server.uri())
+            .unwrap()
+            .max_response_size(limit as u64)
+            .build()
+            .unwrap();
+        assert_eq!(client.flow().get_about_info().await.is_ok(), fits);
+    }
+}
+
+#[tokio::test]
+async fn invalid_json_error_names_the_url() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+        .mount(&server)
+        .await;
+    let error = common::client(&server)
+        .flow()
+        .get_about_info()
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("/nifi-api/flow/about"),
+        "{error}"
+    );
+}
