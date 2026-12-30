@@ -1,241 +1,111 @@
 name: Release
 
+# Publishes all three crates when a vX.Y.Z tag is pushed. The tag is created by
+# release/release.py. Re-running a failed run is safe: crates that are already
+# on crates.io are skipped.
 on:
   push:
     tags:
-      - 'gen-v[0-9]+.[0-9]+.[0-9]+'
-      - 'client-v[0-9]+.[0-9]+.[0-9]+'
-      - 'ctl-v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # In publish order: each crate depends on the ones before it.
+  CRATES: nifi-openapi-gen nifi-rust-client nifictl
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # gen-v* — release nifi-openapi-gen
-  # ---------------------------------------------------------------------------
-  gen-test:
-    name: Test (nifi-openapi-gen)
-    if: startsWith(github.ref_name, 'gen-v')
+  verify:
+    name: Verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-
       - uses: actions-rust-lang/setup-rust-toolchain@v1
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Verify tag matches Cargo.toml version
-        run: |
-          tag_version="${GITHUB_REF_NAME#gen-v}"
-          cargo_version=$(cargo metadata --format-version 1 --no-deps | \
-            jq -r '.packages[] | select(.name == "nifi-openapi-gen") | .version')
-          if [ "$tag_version" != "$cargo_version" ]; then
-            echo "::error::Tag version ($tag_version) does not match nifi-openapi-gen Cargo.toml version ($cargo_version)"
-            exit 1
-          fi
-
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
+
+      - name: Check that the tag matches every crate version
+        run: |
+          for crate in $CRATES; do
+            version=$(cargo metadata --format-version 1 --no-deps |
+              jq -r --arg name "$crate" '.packages[] | select(.name == $name) | .version')
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::$crate has version $version, but the tag is $GITHUB_REF_NAME"
+              exit 1
+            fi
+          done
+
       - run: cargo deny check
+      - run: cargo test --workspace --all-features --exclude nifi-integration-tests
+      # Static mode. The run above enables `dynamic`, which compiles these tests out.
+      - run: cargo test -p nifi-rust-client
 
-      - name: Verify packaging
-        run: cargo package -p nifi-openapi-gen
-
-  gen-publish:
-    name: Publish nifi-openapi-gen
-    if: startsWith(github.ref_name, 'gen-v')
+  publish:
+    name: Publish to crates.io
+    needs: verify
     runs-on: ubuntu-latest
-    needs: gen-test
     steps:
       - uses: actions/checkout@v5
       - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - uses: Swatinem/rust-cache@v2
 
-      - name: Publish
-        run: cargo publish -p nifi-openapi-gen
+      - name: Publish crates that are not on crates.io yet
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          packages=()
+          for crate in $CRATES; do
+            # Sparse index path for names of four or more characters.
+            url="https://index.crates.io/${crate:0:2}/${crate:2:2}/$crate"
+            index=$(curl -fsS --retry 3 "$url")
+            if jq -e --arg v "$version" 'select(.vers == $v)' <<<"$index" >/dev/null; then
+              echo "$crate $version is already published"
+            else
+              packages+=(-p "$crate")
+            fi
+          done
+          if [ ${#packages[@]} -gt 0 ]; then
+            cargo publish "${packages[@]}"
+          fi
 
-  gen-release:
-    name: GitHub Release (nifi-openapi-gen)
-    if: startsWith(github.ref_name, 'gen-v')
+  github-release:
+    name: GitHub release
+    needs: publish
     runs-on: ubuntu-latest
-    needs: gen-publish
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v5
-
-      - name: Extract version from tag
-        id: version
-        run: echo "version=${GITHUB_REF_NAME#gen-v}" >> "$GITHUB_OUTPUT"
-
-      - name: Extract changelog entry
-        id: changelog
-        run: |
-          awk '/^## \[${{ steps.version.outputs.version }}\]/{flag=1; next} /^## \[/{flag=0} flag' \
-            crates/nifi-openapi-gen/CHANGELOG.md > release_notes.md
-          echo "notes_file=release_notes.md" >> "$GITHUB_OUTPUT"
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: nifi-openapi-gen ${{ steps.version.outputs.version }}
-          body_path: ${{ steps.changelog.outputs.notes_file }}
-          tag_name: ${{ github.ref_name }}
-
-  # ---------------------------------------------------------------------------
-  # client-v* — release nifi-rust-client
-  # ---------------------------------------------------------------------------
-  # This workflow assumes the nifi-openapi-gen version pinned in
-  # crates/nifi-rust-client/Cargo.toml's build-dependencies is already
-  # published on crates.io. `release.py client` validates this pre-flight.
-  client-test:
-    name: Test (nifi-rust-client)
-    if: startsWith(github.ref_name, 'client-v')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-
       - uses: actions-rust-lang/setup-rust-toolchain@v1
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Verify tag matches Cargo.toml version
-        run: |
-          tag_version="${GITHUB_REF_NAME#client-v}"
-          cargo_version=$(cargo metadata --format-version 1 --no-deps | \
-            jq -r '.packages[] | select(.name == "nifi-rust-client") | .version')
-          if [ "$tag_version" != "$cargo_version" ]; then
-            echo "::error::Tag version ($tag_version) does not match nifi-rust-client Cargo.toml version ($cargo_version)"
-            exit 1
-          fi
-
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny
-      - run: cargo deny check
+          tool: cargo-cyclonedx
 
-      - name: Verify packaging (nifi-rust-client)
-        run: cargo package -p nifi-rust-client
-
-  client-publish:
-    name: Publish nifi-rust-client
-    if: startsWith(github.ref_name, 'client-v')
-    runs-on: ubuntu-latest
-    needs: client-test
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Publish
-        run: cargo publish -p nifi-rust-client
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-  client-release:
-    name: GitHub Release (nifi-rust-client)
-    if: startsWith(github.ref_name, 'client-v')
-    runs-on: ubuntu-latest
-    needs: client-publish
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Extract version from tag
-        id: version
-        run: echo "version=${GITHUB_REF_NAME#client-v}" >> "$GITHUB_OUTPUT"
-
-      - name: Extract changelog entry
-        id: changelog
+      - name: Collect release notes
         run: |
-          awk '/^## \[${{ steps.version.outputs.version }}\]/{flag=1; next} /^## \[/{flag=0} flag' \
-            crates/nifi-rust-client/CHANGELOG.md > release_notes.md
-          echo "notes_file=release_notes.md" >> "$GITHUB_OUTPUT"
+          version="${GITHUB_REF_NAME#v}"
+          for crate in $CRATES; do
+            echo "# $crate"
+            awk -v heading="## [$version]" '
+              index($0, heading) == 1 { found = 1; next }
+              /^## \[/ || /^\[[^]]+\]: / { found = 0 }
+              found
+            ' "crates/$crate/CHANGELOG.md"
+          done > release_notes.md
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Create SBOMs
+        run: ./release/sbom.sh sbom
+
+      - uses: softprops/action-gh-release@v2
         with:
-          name: nifi-rust-client ${{ steps.version.outputs.version }}
-          body_path: ${{ steps.changelog.outputs.notes_file }}
-          tag_name: ${{ github.ref_name }}
-
-  # ---------------------------------------------------------------------------
-  # ctl-v* — release nifictl
-  # ---------------------------------------------------------------------------
-  ctl-test:
-    name: Test (nifictl)
-    if: startsWith(github.ref_name, 'ctl-v')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Verify tag matches Cargo.toml version
-        run: |
-          tag_version="${GITHUB_REF_NAME#ctl-v}"
-          cargo_version=$(cargo metadata --format-version 1 --no-deps | \
-            jq -r '.packages[] | select(.name == "nifictl") | .version')
-          if [ "$tag_version" != "$cargo_version" ]; then
-            echo "::error::Tag version ($tag_version) does not match nifictl Cargo.toml version ($cargo_version)"
-            exit 1
-          fi
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny
-      - run: cargo deny check
-
-      - name: Verify packaging
-        run: cargo package -p nifictl
-
-  ctl-publish:
-    name: Publish nifictl
-    if: startsWith(github.ref_name, 'ctl-v')
-    runs-on: ubuntu-latest
-    needs: ctl-test
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Publish
-        run: cargo publish -p nifictl
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-  ctl-release:
-    name: GitHub Release (nifictl)
-    if: startsWith(github.ref_name, 'ctl-v')
-    runs-on: ubuntu-latest
-    needs: ctl-publish
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Extract version from tag
-        id: version
-        run: echo "version=${GITHUB_REF_NAME#ctl-v}" >> "$GITHUB_OUTPUT"
-
-      - name: Extract changelog entry
-        id: changelog
-        run: |
-          awk '/^## \[${{ steps.version.outputs.version }}\]/{flag=1; next} /^## \[/{flag=0} flag' \
-            crates/nifictl/CHANGELOG.md > release_notes.md
-          echo "notes_file=release_notes.md" >> "$GITHUB_OUTPUT"
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: nifictl ${{ steps.version.outputs.version }}
-          body_path: ${{ steps.changelog.outputs.notes_file }}
-          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          body_path: release_notes.md
+          files: sbom/*.cdx.json

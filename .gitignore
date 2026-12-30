@@ -8,6 +8,7 @@ tests/scripts/certs/
 
 # Claude Code local specs, plans, and worktrees (not committed)
 .claude/*
+!.claude/skills/
 .worktrees/
 
 # Generated via ctags -R.

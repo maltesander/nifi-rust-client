@@ -602,67 +602,24 @@ bump, either add an override (with reason) or verify the stock flow really does 
 
 ## Releases
 
-`nifi-openapi-gen`, `nifi-rust-client`, and `nifictl` are released **independently**. Each
-crate owns its version, changelog, tag prefix, and CI pipeline.
-
-### Cadence
-
-| Crate | Trigger |
-|---|---|
-| `nifi-openapi-gen` | New NiFi spec, emitter bug fix, codegen-override API extension |
-| `nifi-rust-client` | Picks up newer `nifi-openapi-gen`, or hand-written client change |
-| `nifictl` | CLI features, porcelain commands, output formatting |
-
-### Tags
-
-| Crate | Tag |
-|---|---|
-| `nifi-openapi-gen` | `gen-vX.Y.Z` |
-| `nifi-rust-client` | `client-vX.Y.Z` |
-| `nifictl` | `ctl-vX.Y.Z` |
-
-`.github/workflows/release.yml` listens for all three and runs `{prefix}-test → -publish →
--release` per crate. The test job asserts the Git tag matches the crate's `Cargo.toml`
-version so mismatches fail fast.
-
-### release.py
+All three crates are released together with one version and one tag, `vX.Y.Z`:
 
 ```bash
-# Generator (must publish first when gen has new commits)
-python3 release/release.py gen patch --tag-message "release message"
-
-# Then — only after gen is on crates.io — bump the build-dep on the client:
-#   1. Edit crates/nifi-rust-client/Cargo.toml [build-dependencies] nifi-openapi-gen version.
-#   2. Commit: chore(client): bump nifi-openapi-gen build-dep to X.Y.Z
-#   3. Run:
-python3 release/release.py client patch --tag-message "release message"
-
-# nifictl is independent
-python3 release/release.py ctl patch --tag-message "release message"
+python3 release/release.py minor --dry-run            # show versions, changelogs and checks
+python3 release/release.py minor --message "Summary"  # bump, check, commit, tag and push
 ```
 
-`release.py client` first hits `https://crates.io/api/v1/crates/nifi-openapi-gen/<version>`
-to confirm the build-dep is published; if not, it aborts. This is the only guard against
-releasing a client that depends on an unpublished generator.
+`release.py` bumps every crate to the same version, writes the changelogs from the commit
+history, runs all checks and pushes the commit and tag. The tag starts
+`.github/workflows/release.yml`, which publishes the crates in dependency order with one
+`cargo publish` and creates a GitHub release with an SBOM per crate. If publishing fails
+halfway, re-run the workflow. It skips crates that are already on crates.io.
 
-### Changelogs
+Changelogs are generated, so never edit them by hand outside a release. A commit appears in
+the changelog of every crate whose files it touches. `chore` commits and the scopes `ci`,
+`release`, `rustfmt` and `rust-analyzer` are left out.
 
-`crates/{nifi-openapi-gen,nifi-rust-client,nifictl}/CHANGELOG.md` — generated from
-conventional commits via `git log {old-tag}..HEAD -- <crate-paths>`. A commit touching
-multiple crates appears in each relevant changelog. Internal scopes (`ci`, `release`,
-`rustfmt`, `rust-analyzer`) and the `chore` type are filtered out.
-
-### First-release-under-new-scheme fallback
-
-When `release.py` runs the first time after the prefixed-tag split there is no
-`gen-v<old>` / `client-v<old>` tag yet. The script falls back to the legacy `v<old>` tag
-for both git-log range and "Unreleased" compare link. Subsequent releases use the prefixed form.
-
-### Skipping packaging checks
-
-`release.py` runs `cargo package -p <crate> --allow-dirty` twice (pre-bump sanity check +
-post-lockfile regen). Both gated on `SKIP_PACKAGE_CHECK=1` for bootstrap situations where
-nothing is on crates.io yet.
+Older releases used one tag per crate (`gen-v*`, `client-v*`, `ctl-v*`).
 
 ## References
 
