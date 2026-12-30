@@ -1,11 +1,9 @@
 [workspace]
 members = ["crates/*", "tests"]
-# The `tests` integration crate is intentionally omitted from default-members so
-# a bare `cargo test` skips it. It targets the static `NifiClient` API, but
-# nifictl pulls in `nifi-rust-client` with the `dynamic` feature, and a
-# whole-workspace build unifies `dynamic` on — which removes the static
-# accessors the integration tests need. Run it explicitly via `./tests/run.sh`
-# (it needs a live NiFi anyway). See AGENTS.md → "Build & Test".
+# `tests` (the integration crate) is left out, so a plain `cargo test` skips it.
+# It uses the static client API. Building it together with nifictl turns on the
+# `dynamic` feature, which removes that API, so the build would fail.
+# Run it with `./tests/run.sh`. See "Build & Test" in AGENTS.md.
 default-members = [
     "crates/nifi-openapi-gen",
     "crates/nifi-rust-client",
@@ -14,9 +12,8 @@ default-members = [
 resolver = "3"
 
 [workspace.package]
-# Note: each crate owns its own `version` literal so nifi-openapi-gen and
-# nifi-rust-client can be released independently. Do NOT add a `version` key
-# here — see AGENTS.md → "Releases".
+# Do not add a `version` key here. Each crate sets its own version.
+# See "Releases" in AGENTS.md.
 authors = ["Malte Sander <contact@maltesander.com>"]
 license = "Apache-2.0"
 edition = "2024"
@@ -49,11 +46,8 @@ serde_norway = "0.9"
 snafu = "0.9"
 syn = { version = "3", features = ["full"] }
 tempfile = "3"
-# Features intentionally NOT set here: the library crate wants only
-# ["sync", "time"] (no forced runtime), while binaries/tests want
-# ["rt", "rt-multi-thread", "macros"]. Each crate declares its own features on
-# top of this version-only entry. Do not move features here. It would union
-# them onto the published library.
+# Do not set features here. Each crate adds the ones it needs. The library must
+# not force a runtime on its users, so it only takes ["sync", "time"].
 tokio = { version = "1" }
 toml = "1"
 toml_edit = "0.25"
