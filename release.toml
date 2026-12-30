@@ -1,0 +1,11 @@
+# Configuration for `cargo release`, which bumps, commits, tags and pushes.
+# CI publishes the crates when the tag arrives. See .claude/skills/release/SKILL.md.
+allow-branch = ["main"]
+shared-version = true
+dependent-version = "upgrade"
+publish = false
+tag-name = "v{{version}}"
+tag-message = "Release {{version}}"
+pre-release-commit-message = "chore(release): v{{version}}"
+# release/prepare.sh runs from the metadata of nifictl, because a hook set here
+# would run once per crate.

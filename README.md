@@ -41,6 +41,11 @@ See [`crates/nifi-rust-client/README.md`](crates/nifi-rust-client/README.md).
 
 See [`crates/nifictl/README.md`](crates/nifictl/README.md).
 
+## Changes
+
+[UPGRADING.md](UPGRADING.md) says what you may have to change when you upgrade.
+[CHANGELOG.md](CHANGELOG.md) lists all changes.
+
 ## Contributing
 
 - Architecture and conventions: [AGENTS.md](AGENTS.md)

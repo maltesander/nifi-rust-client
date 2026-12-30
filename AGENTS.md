@@ -15,7 +15,7 @@ crates/nifi-openapi-gen/   Generator. Runs from build.rs of the other crates.
 crates/nifi-rust-client/   Library. client.rs, builder.rs, error.rs, wait.rs etc. are hand-written.
 crates/nifictl/            CLI. Uses the client in dynamic mode.
 tests/                     Integration tests against a real NiFi (Docker, not published)
-release/                   Release script and SBOM script
+release/                   Steps that `cargo release` runs, and the SBOM script
 ```
 
 API methods and types are generated into `$OUT_DIR` and are not in git. To change them, edit the
@@ -121,13 +121,15 @@ whether the change is safe for old and new servers.
 
 ## Releases
 
-All three crates share one version and one tag, `vX.Y.Z`. `release/release.py` bumps, writes the
-changelogs, runs all checks, commits, tags and pushes. The tag starts
+All three crates share one version and one tag, `vX.Y.Z`. `cargo release` bumps the version, runs
+`release/prepare.sh` (changelog and all checks), commits, tags and pushes. The tag starts
 `.github/workflows/release.yml`, which publishes the crates in order and creates a GitHub release
 with SBOMs. A failed run can be repeated, because published crates are skipped.
 
-Commits with type `chore` or scope `ci`, `release`, `rustfmt` or `rust-analyzer` are left out of the
-changelogs. Releases before 0.18.0 used one tag per crate (`gen-v*`, `client-v*`, `ctl-v*`).
+git-cliff builds `CHANGELOG.md` from the commits (`cliff.toml`). Types other than `feat`, `fix`,
+`perf`, `refactor` and `docs`, and the scopes `ci`, `release`, `rustfmt` and `rust-analyzer`, are left
+out. Mark a commit that users must react to with `!` and describe the change in `UPGRADING.md`.
+Releases before 0.18.0 had one tag and one changelog per crate.
 
 ## References
 

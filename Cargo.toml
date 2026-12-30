@@ -12,7 +12,7 @@ default-members = [
 resolver = "3"
 
 [workspace.package]
-# The three published crates always share one version. release/release.py sets it in each
+# The three published crates always share one version. `cargo release` sets it in each
 # crate's Cargo.toml, so do not add a `version` key here.
 authors = ["Malte Sander <contact@maltesander.com>"]
 license = "Apache-2.0"

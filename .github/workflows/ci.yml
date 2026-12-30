@@ -79,13 +79,6 @@ jobs:
           cache-key: ${{ matrix.name }}
       - run: cargo test ${{ matrix.args }}
 
-  release-script:
-    name: Release script tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: python3 -m unittest discover release
-
   generator-check:
     name: Verify generated artifacts are up to date
     runs-on: ubuntu-latest

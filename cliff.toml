@@ -1,0 +1,46 @@
+# Changelog format for git-cliff, used by release/prepare.sh.
+
+[changelog]
+header = """
+# Changelog
+
+Changes to `nifi-rust-client`, `nifictl` and `nifi-openapi-gen`, which share one version since
+0.18.0. This file is generated from the commit messages, so do not edit it by hand.
+
+Older releases are listed per crate: [client](crates/nifi-rust-client/CHANGELOG.md),
+[nifictl](crates/nifictl/CHANGELOG.md) and [generator](crates/nifi-openapi-gen/CHANGELOG.md).
+
+"""
+body = """
+{% set repo = "https://github.com/maltesander/nifi-rust-client" -%}
+## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+
+[All changes since {{ previous.version }}]({{ repo }}/compare/{{ previous.version }}...{{ version }})
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+
+{% for commit in commits -%}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | upper_first | trim }} \
+([{{ commit.id | truncate(length=7, end="") }}]({{ repo }}/commit/{{ commit.id }}))
+{% endfor -%}
+{% endfor %}
+"""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+# Releases before 0.18.0 had one tag per crate. The last ones share a date, so
+# the client's tag stands for all three.
+tag_pattern = "^(v[0-9]|client-v0\\.17\\.0$)"
+sort_commits = "oldest"
+# The numbers only set the order of the groups.
+commit_parsers = [
+    { scope = "^(ci|release|rustfmt|rust-analyzer)$", skip = true },
+    { field = "breaking", pattern = "true", group = "<!-- 0 -->Breaking Changes" },
+    { message = "^feat", group = "<!-- 1 -->Added" },
+    { message = "^(perf|refactor)", group = "<!-- 2 -->Changed" },
+    { message = "^fix", group = "<!-- 3 -->Fixed" },
+    { message = "^docs", group = "<!-- 4 -->Documentation" },
+    { message = ".*", skip = true },
+]

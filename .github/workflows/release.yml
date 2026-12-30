@@ -1,7 +1,7 @@
 name: Release
 
 # Publishes all three crates when a vX.Y.Z tag is pushed. The tag is created by
-# release/release.py. Re-running a failed run is safe: crates that are already
+# `cargo release`. Re-running a failed run is safe: crates that are already
 # on crates.io are skipped. Actions are pinned to commits and build caches are off,
 # because this workflow holds the publish token.
 on:
@@ -104,14 +104,11 @@ jobs:
       - name: Collect release notes
         run: |
           version="${GITHUB_REF_NAME#v}"
-          for crate in $CRATES; do
-            echo "# $crate"
-            awk -v heading="## [$version]" '
-              index($0, heading) == 1 { found = 1; next }
-              /^## \[/ || /^\[[^]]+\]: / { found = 0 }
-              found
-            ' "crates/$crate/CHANGELOG.md"
-          done > release_notes.md
+          awk -v heading="## [$version]" '
+            index($0, heading) == 1 { found = 1; next }
+            /^## \[/ { found = 0 }
+            found
+          ' CHANGELOG.md > release_notes.md
 
       - name: Create SBOMs
         run: ./release/sbom.sh sbom

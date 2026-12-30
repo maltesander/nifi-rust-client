@@ -9,6 +9,9 @@ repository.workspace = true
 homepage.workspace = true
 description = "CLI tool for Apache NiFi 2.x"
 
+[package.metadata.release]
+pre-release-hook = ["../../release/prepare.sh"]
+
 [dependencies]
 base64.workspace = true
 clap = { workspace = true }

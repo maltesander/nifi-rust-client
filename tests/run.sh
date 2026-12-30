@@ -20,7 +20,7 @@ for arg in "$@"; do
         --help|-h)
             echo "Usage: $0 [--nifi-version=X.Y.Z] [--skip-cleanup]"
             echo ""
-            echo "Starts NiFi in Docker, runs the static and dynamic integration tests, and stops NiFi."
+            echo "Starts NiFi in Docker, runs the static, dynamic and nifictl tests, and stops NiFi."
             echo ""
             echo "Options:"
             echo "  --nifi-version=X.Y.Z  NiFi version to test (default: $NIFI_VERSION)"
@@ -95,6 +95,16 @@ run_tests() {
         -- --ignored --nocapture
 }
 
+check_nifictl() {
+    echo ""
+    echo "--- Checking nifictl..."
+    cargo build -p nifictl
+    local target_dir
+    target_dir="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+    env -u NIFI_USERNAME -u NIFI_PASSWORD NIFI_URL="$NIFI_URL" \
+        python3 "$SCRIPT_DIR/scripts/check-nifictl.py" "$target_dir/debug/nifictl" "$NIFI_VERSION"
+}
+
 # ── Certificates ─────────────────────────────────────────────────────────────
 
 # Reuse the certificates only if they are complete and valid for another day.
@@ -117,6 +127,7 @@ run_tests "static" "$NIFI_FEATURE"
 stop_nifi
 start_nifi "dynamic tests"
 run_tests "dynamic" "$NIFI_FEATURE,dynamic"
+check_nifictl
 
 echo ""
 echo "=== All NiFi $NIFI_VERSION tests passed. ==="
