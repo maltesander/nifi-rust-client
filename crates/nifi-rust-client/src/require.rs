@@ -38,7 +38,7 @@ pub trait RequireField<T> {
     /// Borrow the inner value, returning [`NifiError::MissingField`] if absent.
     ///
     /// `path` identifies the field in the returned error. Prefer the
-    /// [`require!`](crate::require) macro when walking a chain of fields —
+    /// [`require!`](crate::require) macro when walking a chain of fields,
     /// it fills in the path automatically.
     fn require(&self, path: &str) -> Result<&T, NifiError>;
 }

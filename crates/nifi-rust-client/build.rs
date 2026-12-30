@@ -16,30 +16,18 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let config = nifi_openapi_gen::build_api::GenerateConfig::from_cargo_env();
 
-    // Guard against the "no version feature enabled" configuration. This can
-    // only happen with --no-default-features and no explicit nifi-x-y-z or
-    // `dynamic` feature. Without this guard the build silently produces an
-    // empty API surface. The same guard is enforced statically in lib.rs via
-    // compile_error!; this build-side check gives an earlier, clearer message.
+    // Without a version there is no API to generate, so fail with a clear message.
     if config.versions.is_empty() && !config.dynamic {
-        return Err("No NiFi feature enabled. Enable at least one of: \
-             `nifi-2-6-0`, `nifi-2-7-2`, `nifi-2-8-0`, `nifi-2-9-0`, \
+        return Err(
+            "No NiFi feature enabled. Enable a version feature (`nifi-x-y-z`) \
              or `dynamic` in your Cargo.toml."
-            .into());
+                .into(),
+        );
     }
 
-    // Tell rustc which features are active. lib.rs uses these cfgs as
-    // defence-in-depth static guards for code paths that somehow bypass
-    // this build script. These flags are not Cargo features, so they are
-    // invisible to users — there is no way to set them from the outside.
-    if !config.versions.is_empty() {
-        println!("cargo::rustc-cfg=has_any_version");
-    }
-    if !config.versions.is_empty() || config.dynamic {
-        println!("cargo::rustc-cfg=has_dynamic_or_version");
-    }
-    println!("cargo::rustc-check-cfg=cfg(has_any_version)");
+    // lib.rs checks this cfg to detect that the build script did not run.
     println!("cargo::rustc-check-cfg=cfg(has_dynamic_or_version)");
+    println!("cargo::rustc-cfg=has_dynamic_or_version");
 
     nifi_openapi_gen::build_api::generate_client(&specs_dir, Path::new(&out_dir), &config);
 
@@ -71,7 +59,6 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     println!("cargo::rerun-if-changed={}", specs_dir.display());
     println!("cargo::rerun-if-changed=build.rs");
-    println!("cargo::rerun-if-changed=src/dynamic/strategy.rs");
 
     Ok(())
 }

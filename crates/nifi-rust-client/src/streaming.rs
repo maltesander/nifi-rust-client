@@ -15,7 +15,7 @@
 //! Retry semantics: the initial request (status-line exchange) is
 //! retried via the configured `AuthProvider` and `RetryPolicy` just
 //! like any other request. Once the stream has started producing
-//! chunks, transport errors terminate the stream — they are not
+//! chunks, transport errors end the stream and are not
 //! retried.
 //!
 //! To adapt to `tokio::io::AsyncRead`, wrap the stream with

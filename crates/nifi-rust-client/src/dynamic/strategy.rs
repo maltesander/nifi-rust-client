@@ -1,4 +1,4 @@
-// Hand-written — not generated. See dynamic/mod.rs for the generated counterpart.
+// Hand-written. build.rs copies this file next to the generated `dynamic/mod.rs`.
 
 use semver::Version;
 
@@ -149,7 +149,7 @@ mod tests {
 
     #[test]
     fn closest_picks_nearest_lower() {
-        // 2.5.0 with [2.6, 2.7, 2.8] — closest is 2.6
+        // 2.5.0 with [2.6, 2.7, 2.8]: closest is 2.6
         let result = resolve_version(
             "2.5.0",
             VersionResolutionStrategy::Closest,
@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn closest_equidistant_picks_lower() {
-        // 2.7.0 with [2.6, 2.8] (no exact 2.7 match) — equidistant, picks lower (2.6)
+        // 2.7.0 with [2.6, 2.8] (no exact 2.7 match): equidistant, picks lower (2.6)
         let versions = vec![
             ("2.6.0", DetectedVersion::V2_6_0),
             ("2.8.0", DetectedVersion::V2_8_0),
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn latest_picks_highest() {
-        // 2.5.0 with [2.6, 2.7, 2.8] — latest is 2.8
+        // 2.5.0 with [2.6, 2.7, 2.8]: latest is 2.8
         let result = resolve_version(
             "2.5.0",
             VersionResolutionStrategy::Latest,

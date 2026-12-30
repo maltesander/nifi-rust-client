@@ -17,16 +17,12 @@ use crate::url::{Redacted, has_dot_segment};
 /// `application/octet-stream` MIME type for binary upload bodies.
 const APPLICATION_OCTET_STREAM: &str = "application/octet-stream";
 
-/// HTTP header NiFi reads behind a trusted proxy to identify the end user.
-/// Stored lowercased because [`HeaderName::from_static`] requires it; HTTP
-/// header names are case-insensitive on the wire.
+/// Header that tells NiFi which user a trusted proxy acts for.
 const PROXIED_ENTITIES_CHAIN: HeaderName = HeaderName::from_static("x-proxiedentitieschain");
 
-/// Internal handle to the bearer token. Stored as `Arc<Zeroizing<String>>` so
-/// that snapshots used by [`NifiClient::with_auth_retry`] are cheap refcount
-/// bumps with no plaintext heap copies, and the underlying string is wiped
-/// when the last reference drops. `Arc::ptr_eq` distinguishes "same token"
-/// from "rotated token" without comparing bytes.
+/// The bearer token. Sharing one allocation avoids plaintext copies, and the
+/// string is wiped when the last reference drops. Every new token gets a new
+/// `Arc`, so `Arc::ptr_eq` tells whether the token was replaced.
 type TokenHandle = Arc<zeroize::Zeroizing<String>>;
 
 /// Client for the Apache NiFi REST API.
@@ -99,15 +95,9 @@ impl NifiClient {
 
     /// Return the current bearer token, if one has been set.
     ///
-    /// The token is a NiFi-issued JWT. The returned [`zeroize::Zeroizing<String>`]
-    /// is a fresh allocation that is wiped from memory when it drops, so the
-    /// JWT bytes do not leak through deallocation. Callers that want a plain
-    /// `String` can call [`ToString::to_string`] or move out of the wrapper
-    /// via `Zeroizing::into_inner`-equivalent dereferencing — at which point
-    /// the zeroize-on-drop guarantee is the caller's to keep.
-    ///
-    /// The in-client copy is independent of the returned value and is zeroized
-    /// when cleared (via [`Self::logout`]) or when the client is dropped.
+    /// The token is a NiFi-issued JWT. The returned [`zeroize::Zeroizing`] is a
+    /// copy that is wiped from memory when it drops. If you copy the string out of
+    /// it, wiping that copy is up to you.
     pub async fn token(&self) -> Option<zeroize::Zeroizing<String>> {
         self.token
             .read()
@@ -116,13 +106,7 @@ impl NifiClient {
             .map(|t| zeroize::Zeroizing::new(t.as_str().to_owned()))
     }
 
-    /// Internal: cheap refcount-bump snapshot of the current token handle.
-    ///
-    /// Used by [`Self::with_auth_retry`] to detect "did the token rotate while
-    /// we were in `f`" via [`Arc::ptr_eq`] — no plaintext clone, no equality
-    /// comparison over bytes. Token rotation in [`Self::set_token`] /
-    /// [`Self::login`] always replaces the cell with a fresh `Arc::new(...)`,
-    /// so pointer identity is a sound proxy for "same token instance".
+    /// The current token, without copying it.
     pub(crate) async fn token_handle(&self) -> Option<TokenHandle> {
         self.token.read().await.as_ref().map(Arc::clone)
     }
@@ -130,10 +114,7 @@ impl NifiClient {
     /// Restore a previously obtained bearer token.
     ///
     /// Useful for CLI tools that persist the token in a file between sessions.
-    /// Accepts both a plain `String` and a [`zeroize::Zeroizing<String>`] via
-    /// [`Into`] — callers that already own a zeroizing wrapper don't have to
-    /// unwrap it before handing the token to the client. Plain `String`
-    /// callers continue to compile thanks to `From<String> for Zeroizing<String>`.
+    /// Accepts a `String` or a [`zeroize::Zeroizing<String>`].
     ///
     /// If the token has expired, the next API call will return
     /// [`NifiError::Unauthorized`]; re-call [`login`][Self::login]
@@ -224,25 +205,17 @@ impl NifiClient {
 
     // ── Auth-retry wrapper ────────────────────────────────────────────────────
 
-    /// Execute `f`, and if it returns `NifiError::Unauthorized` and a credential
-    /// provider is configured, refresh the token and retry once.
+    /// Execute `f`. If it returns `NifiError::Unauthorized` and an auth provider is
+    /// configured, refresh the token and execute `f` once more.
     ///
-    /// Uses a mutex + token-snapshot check to ensure that concurrent 401
-    /// responses only trigger a single re-authentication: whichever task wins
-    /// the lock re-auths; tasks that arrive later skip re-auth because they
-    /// observe a changed token.
-    ///
-    /// The snapshot is an [`Arc`] handle, not a cloned `String` — comparison
-    /// is [`Arc::ptr_eq`] so the token's plaintext bytes never leak into a
-    /// non-zeroized heap allocation just to drive the retry decision (audit
-    /// follow-up B9.1).
+    /// When several requests fail with 401 at once, only the first one to take the
+    /// lock refreshes the token. The others see that the token changed and just
+    /// repeat their request.
     async fn with_auth_retry<T, F, Fut>(&self, f: F) -> Result<T, NifiError>
     where
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = Result<T, NifiError>>,
     {
-        // Snapshot the token at entry so we can detect whether a concurrent
-        // task already re-authed while we were waiting on the lock.
         let token_before = self.token_handle().await;
 
         match f().await {
@@ -255,10 +228,7 @@ impl NifiClient {
                 } else {
                     tracing::debug!("token already refreshed by concurrent task, skipping re-auth");
                 }
-                // Release the auth lock BEFORE retrying the request — otherwise
-                // the retry's `f().await` would hold the lock across its entire
-                // HTTP round-trip, serializing every concurrent request through
-                // a single critical section.
+                // Release the lock first, so repeated requests can run in parallel.
                 drop(_guard);
                 f().await
             }
@@ -352,14 +322,10 @@ impl NifiClient {
         check_status(&call.method, call.path, call.accept_found, resp).await
     }
 
-    /// Attach a fresh UUIDv4 to the request as the configured request-id
-    /// header AND record it on the current tracing span. No-op if the client
-    /// has not been configured with `request_id_header`.
+    /// Attach a fresh UUIDv4 in the configured request-id header and record it on
+    /// the current span. Does nothing if no header is configured.
     ///
-    /// Called from `build_request` (which covers every HTTP helper including
-    /// `delete_inner`) and directly from `login`, which bypasses
-    /// `build_request` because it runs pre-authentication with a form-encoded
-    /// body.
+    /// The current span must declare a `request_id` field.
     fn apply_request_id(&self, req: RequestBuilder) -> RequestBuilder {
         let Some(header) = self.request_id_header.as_deref() else {
             return req;
@@ -369,9 +335,9 @@ impl NifiClient {
         req.header(header, id)
     }
 
-    /// Apply the auth header, proxied-entities chain, and per-request debug
-    /// log to a `RequestBuilder`. All HTTP helpers route through this method so
-    /// the plumbing lives in exactly one place.
+    /// Add the headers common to all requests and log the request.
+    ///
+    /// This emits the only request-side debug event per attempt.
     async fn build_request(
         &self,
         method: &Method,
@@ -990,17 +956,8 @@ fn may_retry(method: &Method, error: &NifiError) -> bool {
     }
 }
 
-/// Compare two token snapshots for "same token instance" using
-/// [`Arc::ptr_eq`]. Used by [`NifiClient::with_auth_retry`] to decide
-/// whether a concurrent task already rotated the token while the current
-/// task was waiting on the auth lock — without ever cloning the token's
-/// plaintext bytes into a non-zeroized `String` (audit follow-up B9.1).
-///
-/// Token rotation in [`NifiClient::set_token`] / [`NifiClient::login`]
-/// always installs a fresh `Arc::new(Zeroizing::new(...))`, so pointer
-/// identity is a sound proxy for byte-equality here: two snapshots that
-/// point at the same allocation cannot have observed an intervening
-/// rotation.
+/// True if both snapshots hold the same token, that is no refresh happened in
+/// between.
 fn token_handle_eq(a: &Option<TokenHandle>, b: &Option<TokenHandle>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -1032,27 +989,16 @@ async fn check_status(
     Err(api_error(status.as_u16(), message))
 }
 
-/// Truncate a (potentially huge) response body for `tracing::debug!`.
+/// Shorten a response body for logging.
 ///
-/// NiFi error responses are usually small JSON envelopes, but the body can
-/// occasionally be a multi-megabyte stack trace or HTML page from an upstream
-/// proxy. Logging the full text balloons trace output, eats disk on
-/// long-running services, and slows tracing subscribers that copy strings.
-///
-/// The cap (`MAX`) is chosen so a single truncated line — including the
-/// `... (truncated, N bytes)` suffix — fits comfortably in a 300-byte
-/// debug-line budget.
-///
-/// Truncation is byte-based but kept on a UTF-8 char boundary so the
-/// returned slice is always valid UTF-8. The suffix records the *original*
-/// byte length so a reader can tell how much was elided.
+/// Bodies are normally small, but a proxy can answer with a large HTML page. The
+/// result has at most 256 bytes of the body plus a note with the full size.
 pub(crate) fn truncate_for_log(body: &str) -> std::borrow::Cow<'_, str> {
     const MAX: usize = 256;
     if body.len() <= MAX {
         return std::borrow::Cow::Borrowed(body);
     }
-    // Walk back to a char boundary at or below MAX so we never split a UTF-8
-    // sequence. `is_char_boundary` is constant-time.
+    // Do not cut inside a UTF-8 character.
     let mut cut = MAX;
     while cut > 0 && !body.is_char_boundary(cut) {
         cut -= 1;
@@ -1066,15 +1012,8 @@ pub(crate) fn truncate_for_log(body: &str) -> std::borrow::Cow<'_, str> {
 
 /// Extract a human-readable message from a NiFi error response body.
 ///
-/// NiFi returns either a JSON object with a `"message"` field or plain text.
-/// Logs the raw body at `debug` level before extracting.
-///
-/// Only the **top-level** `"message"` is consulted. The previous
-/// `serde_json::Value` indexing (`v["message"]`) silently fell through arrays
-/// and nested objects, so a body like
-/// `{"errors": [{"message": "wrong"}], "message": "right"}` could surface
-/// the wrong text. Restricting the lookup to the top-level object keeps the
-/// behaviour predictable.
+/// Returns the top-level `"message"` string if the body is a JSON object that has
+/// one, otherwise the whole body.
 pub fn extract_error_message(body: &str) -> String {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
@@ -1130,14 +1069,7 @@ mod tests {
         }
     }
 
-    /// Pins the invariant the upload helpers rely on: cloning a `bytes::Bytes`
-    /// handle is a refcount bump, not a heap allocation. The retry closures in
-    /// `post_octet_stream`, `post_void_octet_stream`, `post_multipart`,
-    /// `post_void_multipart`, `post_multipart_with_fields`, and
-    /// `post_octet_stream_returning_text` call `data.clone()` on every attempt;
-    /// if someone ever switches the parameter back to `Vec<u8>`, a multi-GB
-    /// NAR upload would reallocate the entire buffer on each retry. This test
-    /// fails loudly in that case.
+    /// Upload helpers clone the body for every retry, which must not copy the data.
     #[test]
     fn bytes_clone_is_refcount_only() {
         use bytes::Bytes;
@@ -1159,18 +1091,7 @@ mod tests {
         );
     }
 
-    /// Pins audit follow-up B9.1: the auth-retry token snapshot must be a
-    /// cheap [`Arc`] handle, not a cloned `String`. Two snapshots taken
-    /// before any rotation must be `Arc::ptr_eq`. After [`set_token`], a
-    /// fresh `Arc` is installed and `ptr_eq` against the pre-rotation
-    /// handle must return `false` — that's how `with_auth_retry` decides
-    /// whether a concurrent task already re-authed.
-    ///
-    /// If anyone ever swaps `token_handle` back to a byte-cloning approach,
-    /// this test still passes for the equality semantics, but the leak path
-    /// it guards (plaintext JWT in non-zeroized heap) returns. The doc
-    /// comment is the canary; please don't bypass the test by reverting the
-    /// internals.
+    /// Snapshots of one token compare equal, a new token compares different.
     #[tokio::test]
     async fn token_handle_uses_arc_ptr_eq() {
         use std::sync::Arc;
@@ -1209,11 +1130,7 @@ mod tests {
         assert!(super::token_handle_eq(&h1, &h2));
     }
 
-    /// Pins audit follow-up B9.2: the public [`NifiClient::token`] return type
-    /// is [`zeroize::Zeroizing<String>`] (not plain `String`). The byte buffer
-    /// returned to callers is wiped on drop, instead of leaking through
-    /// reallocation. The type assertion in the body fails to compile if
-    /// anyone widens the signature back to `Option<String>`.
+    /// `token()` must return a type that wipes its contents on drop.
     #[tokio::test]
     async fn token_returns_zeroizing_wrapper() {
         let client = crate::NifiClientBuilder::new("https://nifi.example")
@@ -1228,12 +1145,7 @@ mod tests {
         let _: zeroize::Zeroizing<String> = token;
     }
 
-    /// Pins audit follow-up B9.2: [`NifiClient::set_token`] takes
-    /// `impl Into<Zeroizing<String>>` and therefore accepts both a plain
-    /// `String` (via the blanket `From<T> for Zeroizing<T>` impl in the
-    /// `zeroize` crate) and an existing `Zeroizing<String>`. The latter is
-    /// the path used by [`crate::config::auth::StaticTokenAuth`] to avoid
-    /// detouring through a non-zeroized `String`.
+    /// `set_token` accepts a plain and an already wrapped string.
     #[tokio::test]
     async fn set_token_accepts_string_or_zeroizing() {
         let client = crate::NifiClientBuilder::new("https://nifi.example")
@@ -1241,14 +1153,12 @@ mod tests {
             .build()
             .expect("client builds without network");
 
-        // Plain String — exercised by all existing call sites.
         client.set_token("from_string".to_string()).await;
         assert_eq!(
             client.token().await.as_deref().map(String::as_str),
             Some("from_string")
         );
 
-        // Pre-wrapped Zeroizing<String> — passes through without an extra clone.
         client
             .set_token(zeroize::Zeroizing::new("from_zeroizing".to_string()))
             .await;
@@ -1258,12 +1168,7 @@ mod tests {
         );
     }
 
-    /// Pins audit follow-up A13: `extract_error_message` must look up
-    /// `"message"` only on the top-level JSON object. The previous
-    /// implementation used `serde_json::Value`'s index operator, which
-    /// silently traverses nested objects and arrays — a body with
-    /// `{"errors": [{"message": "wrong"}], "message": "right"}` could surface
-    /// the wrong string.
+    /// Nested `message` fields are not considered.
     #[test]
     fn extract_error_message_uses_top_level_only() {
         use super::extract_error_message;
@@ -1282,8 +1187,7 @@ mod tests {
         assert_eq!(extract_error_message(r#"{"message": "boom"}"#), "boom");
     }
 
-    /// JSON without a top-level `message` (e.g. only nested) falls back to
-    /// the raw body — we no longer dig into nested objects/arrays.
+    /// JSON without a top-level `message` falls back to the raw body.
     #[test]
     fn extract_error_message_no_top_level_returns_body() {
         use super::extract_error_message;
@@ -1310,10 +1214,7 @@ mod tests {
         assert_eq!(extract_error_message(body), body);
     }
 
-    /// Pins audit follow-up B7: `truncate_for_log` caps debug output so a
-    /// multi-MB error body cannot blow up tracing buffers / log files.
-    /// The truncated string fits inside a ~300-byte debug-line budget and
-    /// records the original size so readers know how much was elided.
+    /// Long bodies are cut and the original size is noted.
     #[test]
     fn truncate_for_log_caps_long_body() {
         use super::truncate_for_log;
@@ -1342,9 +1243,7 @@ mod tests {
         assert!(matches!(logged, std::borrow::Cow::Borrowed(_)));
     }
 
-    /// Truncation respects UTF-8 char boundaries — splitting in the middle
-    /// of a multi-byte sequence would produce invalid UTF-8 and panic on the
-    /// `format!`.
+    /// Truncation must not split a UTF-8 character.
     #[test]
     fn truncate_for_log_respects_utf8_boundary() {
         use super::truncate_for_log;

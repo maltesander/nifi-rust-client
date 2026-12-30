@@ -14,15 +14,11 @@ use crate::url::Redacted;
 /// Limits the warning about disabled TLS verification to one per process.
 static INVALID_CERTS_WARNED: std::sync::Once = std::sync::Once::new();
 
-/// Validate the structural shape of a `X-ProxiedEntitiesChain` value.
-///
-/// Implements the regex `^(<[^<>\r\n]+>)+$` as a single-pass char walk so
-/// we don't pull in `regex` as a runtime dependency. Each entity must be
-/// angle-bracketed, non-empty, and contain no embedded `<`, `>`, CR, or LF.
+/// Check that an `X-ProxiedEntitiesChain` value matches `^(<[^<>\r\n]+>)+$`.
 fn validate_proxied_entities_chain(s: &str) -> Result<(), NifiError> {
     let invalid = || NifiError::Configuration {
         message: format!(
-            "proxied_entities_chain({s:?}) must match `<id1><id2>…` — \
+            "proxied_entities_chain({s:?}) must match `<id1><id2>…`, \
              one or more angle-bracketed entities, no embedded `<`, `>`, CR, or LF"
         ),
     };
@@ -57,8 +53,7 @@ fn validate_proxied_entities_chain(s: &str) -> Result<(), NifiError> {
 
 /// Builder for [`NifiClient`].
 ///
-/// Use this when you need to configure timeouts, proxies, or TLS options beyond
-/// the defaults provided by the convenience constructors.
+/// Configures timeouts, proxies, TLS, authentication and retries.
 ///
 /// # Example
 ///
@@ -132,6 +127,10 @@ impl std::fmt::Debug for NifiClientBuilder {
 
 impl NifiClientBuilder {
     /// Create a new builder targeting the given NiFi base URL.
+    ///
+    /// Give the scheme, host and port only, for example `https://nifi:8443`. Any
+    /// path in the URL is ignored: requests always go to `/nifi-api` on that
+    /// host, so NiFi behind a proxy path prefix is not supported.
     ///
     /// Returns an error if `base_url` cannot be parsed.
     pub fn new(base_url: &str) -> Result<Self, NifiError> {
@@ -224,11 +223,12 @@ impl NifiClientBuilder {
         Ok(self)
     }
 
-    /// Set the `X-ProxiedEntitiesChain` header sent with every request.
+    /// Set the `X-ProxiedEntitiesChain` header sent with every request except
+    /// [`NifiClient::login`].
     ///
     /// This header is used in NiFi proxy deployments to propagate the end-user
     /// identity through one or more reverse proxies. The value must match the
-    /// shape `<id1><id2>…<idN>` — at least one angle-bracketed entity, no
+    /// shape `<id1><id2>…<idN>`: at least one angle-bracketed entity, no
     /// embedded `<`, `>`, CR, or LF inside an entity. Invalid values surface
     /// as `NifiError::Configuration` instead of producing a confusing 400
     /// from NiFi on the first request.
@@ -282,11 +282,7 @@ impl NifiClientBuilder {
             });
         }
 
-        // Validate the configured request-id header name eagerly so that
-        // a misconfiguration surfaces at `.build()` rather than as a 400
-        // (or panic) on the first outbound request. We only need to
-        // verify acceptance — the validated `HeaderName` is rebuilt in
-        // `client.rs` per request.
+        // Report an invalid header name here instead of on the first request.
         if let Some(name) = self.request_id_header.as_deref() {
             reqwest::header::HeaderName::try_from(name).map_err(|_| NifiError::Configuration {
                 message: format!("request_id_header({name:?}) is not a valid HTTP header name"),
@@ -340,7 +336,7 @@ impl NifiClientBuilder {
 
     /// Build a [`DynamicClient`](crate::dynamic::DynamicClient) that auto-detects the NiFi version.
     ///
-    /// Version detection happens lazily — either when `login()` is called
+    /// Version detection happens lazily, either when `login()` is called
     /// (recommended) or when `detect_version()` is called explicitly.
     ///
     /// Uses the configured [`VersionResolutionStrategy`](crate::dynamic::VersionResolutionStrategy)
