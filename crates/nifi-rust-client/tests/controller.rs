@@ -99,9 +99,9 @@ async fn upload_nar_without_filename_still_sends_data() {
 }
 
 // ── bulletin-clear endpoints ──────────────────────────────────────────────────
-// These endpoints were added in NiFi 2.7.2 — gate so nifi-2-6-0 builds stay green.
+// These endpoints were added in NiFi 2.7.2.
 
-#[cfg(any(feature = "nifi-2-7-2", feature = "nifi-2-8-0"))]
+#[cfg(not(feature = "nifi-2-6-0"))]
 #[tokio::test]
 async fn clear_flow_analysis_rule_bulletins_returns_cleared_count() {
     let mock_server = MockServer::start().await;
@@ -134,7 +134,7 @@ async fn clear_flow_analysis_rule_bulletins_returns_cleared_count() {
     );
 }
 
-#[cfg(any(feature = "nifi-2-7-2", feature = "nifi-2-8-0"))]
+#[cfg(not(feature = "nifi-2-6-0"))]
 #[tokio::test]
 async fn clear_parameter_provider_bulletins_returns_cleared_count() {
     let mock_server = MockServer::start().await;
@@ -167,7 +167,7 @@ async fn clear_parameter_provider_bulletins_returns_cleared_count() {
     );
 }
 
-#[cfg(any(feature = "nifi-2-7-2", feature = "nifi-2-8-0"))]
+#[cfg(not(feature = "nifi-2-6-0"))]
 #[tokio::test]
 async fn clear_registry_client_bulletins_returns_cleared_count() {
     let mock_server = MockServer::start().await;

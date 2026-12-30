@@ -15,6 +15,12 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 ///
 /// Accessor: `client.connectors()` → `Connectors<'_>`
 /// Signature: `create_asset(&self, id: &str, filename: Option<&str>, data: Vec<u8>)`
+// Connectors were added in NiFi 2.9.0.
+#[cfg(not(any(
+    feature = "nifi-2-6-0",
+    feature = "nifi-2-7-2",
+    feature = "nifi-2-8-0"
+)))]
 #[tokio::test]
 async fn create_asset_forwards_filename_header() {
     let server = MockServer::start().await;
