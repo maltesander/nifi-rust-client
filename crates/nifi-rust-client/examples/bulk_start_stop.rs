@@ -4,7 +4,7 @@
 //! endpoint via [`nifi_rust_client::bulk::start_process_group`] and
 //! [`nifi_rust_client::bulk::stop_process_group`].
 //!
-//! Note: the helpers return once the HTTP call resolves — they do NOT
+//! Note: the helpers return once the HTTP call resolves. They do NOT
 //! poll for the resulting state transition. Pair them with the
 //! [`nifi_rust_client::wait`] helpers when you need to await the
 //! transition.

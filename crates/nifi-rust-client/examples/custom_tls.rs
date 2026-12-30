@@ -1,4 +1,4 @@
-//! Custom TLS configuration — trusting a specific CA.
+//! Custom TLS configuration: trust a specific CA.
 //!
 //! Shows how to configure the client to trust a specific PEM-encoded CA
 //! certificate instead of disabling TLS verification wholesale. This is the

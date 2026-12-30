@@ -56,25 +56,5 @@ nifi-2-8-0 = []
 nifi-2-9-0 = []
 
 [[example]]
-name = "basic_static"
-required-features = ["nifi-2-8-0"]
-
-[[example]]
-name = "credentials_and_retry"
-required-features = ["nifi-2-8-0"]
-
-[[example]]
-name = "custom_tls"
-required-features = ["nifi-2-8-0"]
-
-[[example]]
 name = "dynamic_autodetect"
 required-features = ["dynamic"]
-
-[[example]]
-name = "streaming_download"
-required-features = ["nifi-2-8-0"]
-
-[[example]]
-name = "bulk_start_stop"
-required-features = ["nifi-2-8-0"]
