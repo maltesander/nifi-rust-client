@@ -79,7 +79,8 @@ impl TypeOwners {
 /// Emit `types/mod.rs`, which re-exports the types of all files.
 fn emit_mod_rs(tag_names: &[&str]) -> String {
     let mut out = String::new();
-    out.push_str("pub mod common;\n");
+    // A file is empty if a feature gates all of its types.
+    out.push_str("#![allow(unused_imports)]\n\npub mod common;\n");
     for tag_name in tag_names {
         out.push_str(&format!("pub mod {tag_name};\n"));
     }

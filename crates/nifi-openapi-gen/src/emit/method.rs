@@ -10,6 +10,7 @@ use crate::parser::{
     Endpoint, HttpMethod, MultipartField, MultipartFieldType, PathParam, QueryParam, QueryParamType,
 };
 use crate::util::{camel_to_snake, escape_keyword};
+use crate::version_ranges::VersionRanges;
 
 /// Rust type for a multipart field in a generated method signature.
 fn multipart_field_rust_type(ty: MultipartFieldType) -> &'static str {
@@ -75,6 +76,18 @@ pub struct DynamicMethodCtx<'a> {
     pub endpoint_variant: String,
 }
 
+/// What the unified client needs to emit the version checks of an endpoint.
+pub struct ClientMethodCtx<'a> {
+    /// `"METHOD /path"`, for error messages.
+    pub endpoint: String,
+    /// `#[cfg]` line of the method, or an empty string.
+    pub gate: String,
+    /// Versions that have the endpoint. `None` if all supported ones do.
+    pub ranges: Option<&'a VersionRanges>,
+    /// Versions of the query params that not every version of the endpoint has.
+    pub query_param_ranges: &'a BTreeMap<String, VersionRanges>,
+}
+
 /// Which client the emitted method belongs to.
 pub enum EmitMode<'a> {
     /// The client of one NiFi version. `emit_api_with_prefix` rewrites
@@ -82,13 +95,16 @@ pub enum EmitMode<'a> {
     Static,
     /// `DynamicClient`, which covers all versions.
     Dynamic(DynamicMethodCtx<'a>),
+    /// The one client for all versions.
+    #[doc(hidden)]
+    Client(ClientMethodCtx<'a>),
 }
 
 impl EmitMode<'_> {
     /// Module path of the DTOs the emitted code refers to.
     fn types_path(&self) -> &'static str {
         match self {
-            EmitMode::Static => "crate::types",
+            EmitMode::Static | EmitMode::Client(_) => "crate::types",
             EmitMode::Dynamic(_) => "crate::dynamic::types",
         }
     }
@@ -122,6 +138,9 @@ fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &m
         return;
     }
 
+    if let EmitMode::Client(ctx) = mode {
+        out.push_str(&ctx.gate);
+    }
     if let Some(doc) = &ep.doc {
         if stream {
             out.push_str("    /// Streaming variant: yields body chunks as they arrive instead of buffering the whole response.\n    ///\n");
@@ -154,7 +173,9 @@ fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &m
     // No DELETE helper sends a body. Dynamic mode still takes the argument
     // because removing it would change published method signatures.
     let body_arg = match (&ep.body_kind, mode) {
-        (_, EmitMode::Static) if ep.method == HttpMethod::Delete => String::new(),
+        (_, EmitMode::Static | EmitMode::Client(_)) if ep.method == HttpMethod::Delete => {
+            String::new()
+        }
         (Some(RequestBodyKind::Json), _) => match &ep.request_type {
             Some(ty) => format!(", body: &{}::{ty}", mode.types_path()),
             None => ", body: &serde_json::Value".to_string(),
@@ -383,6 +404,15 @@ fn emit_method_body(out: &mut String, ep: &Endpoint, mode: &EmitMode<'_>, stream
             ctx.endpoint_variant,
         ));
     }
+    if let EmitMode::Client(ctx) = mode
+        && let Some(ranges) = ctx.ranges
+    {
+        out.push_str(&format!(
+            "        self.client.require_endpoint(\"{}\", {}).await?;\n",
+            ctx.endpoint,
+            ranges_expr(ranges),
+        ));
+    }
 
     if !ep.query_params.is_empty() {
         out.push_str("        let mut query: Vec<(&str, String)> = vec![];\n");
@@ -411,8 +441,22 @@ fn emit_method_body(out: &mut String, ep: &Endpoint, mode: &EmitMode<'_>, stream
 /// Statements that return `UnsupportedQueryParam` if the detected version does not
 /// have the param. Empty if every version of the endpoint has it.
 fn query_param_guard(qp: &QueryParam, mode: &EmitMode<'_>) -> String {
-    let EmitMode::Dynamic(ctx) = mode else {
-        return String::new();
+    let ctx = match mode {
+        EmitMode::Static => return String::new(),
+        EmitMode::Client(ctx) => {
+            return ctx
+                .query_param_ranges
+                .get(&qp.name)
+                .map_or(String::new(), |ranges| {
+                    format!(
+                        "self.client.require_query_param(\"{}\", \"{}\", {}).await?;\n",
+                        ctx.endpoint,
+                        qp.name,
+                        ranges_expr(ranges),
+                    )
+                });
+        }
+        EmitMode::Dynamic(ctx) => ctx,
     };
     let Some(versions) = ctx
         .query_param_versions
@@ -439,6 +483,26 @@ fn query_param_guard(qp: &QueryParam, mode: &EmitMode<'_>) -> String {
          }}\n",
         supported.join(", "),
     )
+}
+
+/// The ranges as an expression of type `&[VersionRange]`.
+fn ranges_expr(ranges: &VersionRanges) -> String {
+    use crate::emit::client::major_minor;
+    let ranges: Vec<String> = ranges
+        .0
+        .iter()
+        .map(|range| {
+            let removed_in = match &range.removed_in {
+                Some(version) => format!("Some({})", major_minor(version)),
+                None => "None".to_string(),
+            };
+            format!(
+                "crate::version::VersionRange {{ since: {}, removed_in: {removed_in} }}",
+                major_minor(&range.since)
+            )
+        })
+        .collect();
+    format!("&[{}]", ranges.join(", "))
 }
 
 // ──────────────────────────── HTTP helper call ────────────────────────────
@@ -568,7 +632,7 @@ fn select_helper(ep: &Endpoint, stream: bool) -> HelperCall {
 fn emit_call(out: &mut String, ep: &Endpoint, mode: &EmitMode<'_>, header_arg: &str, stream: bool) {
     let HelperCall { name, body_args } = select_helper(ep, stream);
     let client = match mode {
-        EmitMode::Static => "self.client",
+        EmitMode::Static | EmitMode::Client(_) => "self.client",
         EmitMode::Dynamic(_) => "self.client.inner()",
     };
     let query_arg = if ep.query_params.is_empty() {
