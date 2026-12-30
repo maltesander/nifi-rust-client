@@ -84,12 +84,12 @@ one:
 | `NIFI_SOURCE` | Method | Requires |
 |---|---|---|
 | `docker` | Copy the spec out of the running `nifi` container | NiFi started with `tests/docker-compose.yml` |
-| `http` | Log in and download the spec | A reachable running NiFi |
+| `http` | Log in and download the spec | A reachable NiFi that serves the spec. NiFi 2.13.0 does not. |
 | `dist` | Extract the spec from `nifi-<version>-bin.zip` | `NIFI_VERSION` or `NIFI_DIST_ZIP` |
 
 Use `dist` when a release is out but its Docker image is not. The download is about 800 MB and is
-cached in `$NIFI_DIST_CACHE` (default `$TMPDIR/nifi-dist-cache`). The script checks its SHA-512
-checksum. If the checksum file cannot be fetched, the script prints a warning and continues.
+cached in `$NIFI_DIST_CACHE` (default `target/nifi-dist-cache`). The script checks its SHA-512
+checksum on every run and stops if the checksum is wrong or cannot be fetched.
 
 All other settings are listed at the top of the script.
 

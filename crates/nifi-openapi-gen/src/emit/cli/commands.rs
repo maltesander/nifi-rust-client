@@ -105,7 +105,7 @@ fn emit_resource_enum(out: &mut String, tags: &[&TagGroup]) {
     for tag in tags {
         let variant = resource_name(tag);
         if let Some(doc) = first_tag_doc(tag) {
-            out.push_str(&format!("    /// {doc}\n"));
+            out.push_str(&format!("    /// {}\n", escape_doc(&doc)));
         }
         out.push_str(&format!("    #[command(name = \"{}\")]\n", tag.module_name));
         out.push_str(&format!(

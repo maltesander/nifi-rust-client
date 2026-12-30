@@ -18,7 +18,7 @@
 #                    The other methods refuse a server with a different version.
 #   NIFI_SOURCE      auto|docker|http|dist   (default: auto, which tries each in order)
 #   NIFI_DIST_ZIP    Path to an already-downloaded nifi-<version>-bin.zip
-#   NIFI_DIST_CACHE  Download cache dir      (default: $TMPDIR/nifi-dist-cache)
+#   NIFI_DIST_CACHE  Download cache dir      (default: <workspace>/target/nifi-dist-cache)
 #   OUT_DIR          Destination directory   (default: <workspace>/crates/nifi-openapi-gen/specs)
 #   COMPOSE_FILE     docker-compose.yml      (default: <workspace>/tests/docker-compose.yml)
 #
@@ -27,6 +27,8 @@
 # Methods, in the order they are tried:
 #   1. docker: copies the spec out of the running `nifi` compose service.
 #   2. http:   logs in to a running NiFi and downloads the spec.
+#              NiFi 2.13.0 does not serve the spec, so this only helps with servers
+#              that do.
 #   3. dist:   downloads nifi-<version>-bin.zip from apache.org and extracts the
 #              spec. This needs no running NiFi. Use it when a release is out but
 #              its Docker image is not. Requires NIFI_VERSION or NIFI_DIST_ZIP.
@@ -50,11 +52,11 @@ NIFI_PASSWORD="${NIFI_PASSWORD:-adminpassword123}"
 NIFI_VERSION="${NIFI_VERSION:-}"
 NIFI_SOURCE="${NIFI_SOURCE:-auto}"
 NIFI_DIST_ZIP="${NIFI_DIST_ZIP:-}"
-NIFI_DIST_CACHE="${NIFI_DIST_CACHE:-${TMPDIR:-/tmp}/nifi-dist-cache}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 COMPOSE_FILE="${COMPOSE_FILE:-$WORKSPACE_ROOT/tests/docker-compose.yml}"
+NIFI_DIST_CACHE="${NIFI_DIST_CACHE:-$WORKSPACE_ROOT/target/nifi-dist-cache}"
 SPECS_BASE="${OUT_DIR:-$WORKSPACE_ROOT/crates/nifi-openapi-gen/specs}"
 
 case "$NIFI_SOURCE" in
@@ -66,7 +68,8 @@ case "$NIFI_SOURCE" in
 esac
 
 # Scratch directory for downloads and unpacked archives, removed on exit.
-WORK_DIR="$(mktemp -d)"
+mkdir -p "$WORKSPACE_ROOT/target"
+WORK_DIR="$(mktemp -d "$WORKSPACE_ROOT/target/fetch-spec.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 # Succeed when NIFI_VERSION is unset or matches the version we found.
@@ -81,6 +84,11 @@ check_version() {
 # The caller's `set -e` is off inside `if` conditions, so check every step.
 install_spec() {
   local file="$1" out_dir="$SPECS_BASE/$2"
+  # The version comes from the server or archive and becomes part of a path.
+  if [[ ! "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "ERROR: '$2' is not a NiFi release version." >&2
+    return 1
+  fi
   if [[ "$(head -c 1 "$file" 2>/dev/null)" != "{" || "$(tail -c 2 "$file" | tr -d '[:space:]')" != *"}" ]] ||
     ! grep -q '"paths"' "$file"; then
     echo "ERROR: the fetched spec is empty or incomplete." >&2
@@ -152,11 +160,19 @@ try_http() {
     return 1
   fi
 
+  # The test NiFi has a self-signed certificate. Check all other servers.
+  local -a curl_nifi=(curl -sS)
+  if [[ "$NIFI_URL" =~ ^https://(localhost|127\.0\.0\.1)(:[0-9]+)?/?$ ]]; then
+    curl_nifi+=(-k)
+  fi
+
   echo "Authenticating..."
   local token
-  token=$(curl -sk -X POST "$NIFI_URL/nifi-api/access/token" \
-    --data-urlencode "username=$NIFI_USERNAME" \
-    --data-urlencode "password=$NIFI_PASSWORD")
+  # Secrets go through stdin, because other users can see the arguments.
+  token=$(printf '%s' "$NIFI_PASSWORD" |
+    "${curl_nifi[@]}" -f -X POST "$NIFI_URL/nifi-api/access/token" \
+      --data-urlencode "username=$NIFI_USERNAME" \
+      --data-urlencode "password@-") || token=""
 
   if [[ -z "$token" ]]; then
     echo "  login failed, check NIFI_URL, NIFI_USERNAME, NIFI_PASSWORD." >&2
@@ -166,8 +182,8 @@ try_http() {
   # Get version from /nifi-api/flow/about  {"about": {"version": "2.8.0", ...}}
   echo "Getting NiFi version..."
   local version
-  version=$(curl -sk -H "Authorization: Bearer $token" \
-    "$NIFI_URL/nifi-api/flow/about" |
+  version=$(printf 'Authorization: Bearer %s' "$token" |
+    "${curl_nifi[@]}" -H @- "$NIFI_URL/nifi-api/flow/about" |
     python3 -c "import sys,json; print(json.load(sys.stdin)['about']['version'])" 2>/dev/null)
 
   if [[ -z "$version" ]]; then
@@ -180,8 +196,8 @@ try_http() {
 
   # The web app serves the spec at /nifi-api/docs/rest-api/swagger.json
   local http_status
-  http_status=$(curl -sk \
-    -H "Authorization: Bearer $token" \
+  http_status=$(printf 'Authorization: Bearer %s' "$token" | "${curl_nifi[@]}" \
+    -H @- \
     -o "$WORK_DIR/swagger.json" \
     -w "%{http_code}" \
     "$NIFI_URL/nifi-api/docs/rest-api/swagger.json")
@@ -196,20 +212,21 @@ try_http() {
 
 # ── Method 3: Apache dist archive ────────────────────────────────────────────
 
-# Check file $1 against the published checksum at URL $2. A mismatch is an error.
-# If sha512sum or the checksum file is unavailable, print a warning and continue.
+# Current releases live on downloads.apache.org. Older ones move to the archive.
+DIST_SITES=("https://downloads.apache.org/nifi" "https://archive.apache.org/dist/nifi")
+
+# Check file $1 against the checksum that Apache publishes for version $2.
 verify_sha512() {
-  local file="$1" url="$2" expected actual
-
-  if ! command -v sha512sum &>/dev/null; then
-    echo "  WARNING: sha512sum not found, skipping checksum verification." >&2
-    return 0
-  fi
-
-  expected=$(curl -fsSL "$url" 2>/dev/null | tr -d '\n' | grep -oE '[0-9a-fA-F]{128}' | head -1)
+  local file="$1" version="$2" site expected="" actual
+  for site in "${DIST_SITES[@]}"; do
+    expected=$(curl -fsSL "$site/$version/nifi-$version-bin.zip.sha512" 2>/dev/null |
+      tr -d '\n' | grep -oE '[0-9a-fA-F]{128}' | head -1) || expected=""
+    [[ -z "$expected" ]] || break
+  done
   if [[ -z "$expected" ]]; then
-    echo "  WARNING: could not fetch $url, skipping checksum verification." >&2
-    return 0
+    echo "ERROR: could not fetch the SHA-512 checksum for NiFi $version." >&2
+    echo "       To use an archive you trust without a check, set NIFI_DIST_ZIP." >&2
+    return 1
   fi
 
   actual=$(sha512sum "$file" | cut -d' ' -f1)
@@ -217,30 +234,24 @@ verify_sha512() {
     echo "ERROR: SHA-512 mismatch for $file" >&2
     echo "  expected: ${expected,,}" >&2
     echo "  actual:   ${actual,,}" >&2
+    rm -f "$file"
     return 1
   fi
-
   echo "  SHA-512 verified."
-  return 0
 }
 
-# Download nifi-<version>-bin.zip to $2. Current releases live on
-# downloads.apache.org; older ones are moved to archive.apache.org.
+# Download nifi-<version>-bin.zip to $2.
 download_dist() {
-  local version="$1" dest="$2" base url
-  for base in "https://downloads.apache.org/nifi" "https://archive.apache.org/dist/nifi"; do
-    url="$base/$version/nifi-$version-bin.zip"
+  local version="$1" dest="$2" site url
+  for site in "${DIST_SITES[@]}"; do
+    url="$site/$version/nifi-$version-bin.zip"
     echo "  downloading $url ..."
     if curl -fsSL --retry 3 -o "$dest.part" "$url"; then
-      if ! verify_sha512 "$dest.part" "$url.sha512"; then
-        rm -f "$dest.part"
-        return 1
-      fi
       mv "$dest.part" "$dest"
-      return 0
+      return
     fi
     rm -f "$dest.part"
-    echo "  not available at $base"
+    echo "  not available at $site"
   done
 
   echo "ERROR: could not download nifi-$version-bin.zip." >&2
@@ -250,7 +261,7 @@ download_dist() {
 
 try_dist() {
   local tool
-  for tool in curl unzip; do
+  for tool in curl unzip sha512sum; do
     if ! command -v "$tool" &>/dev/null; then
       echo "  $tool is required for the dist method, skipping." >&2
       return 1
@@ -277,6 +288,7 @@ try_dist() {
     elif ! download_dist "$NIFI_VERSION" "$zip"; then
       return 1
     fi
+    verify_sha512 "$zip" "$NIFI_VERSION" || return 1
   fi
 
   # The spec is nested three archives deep:

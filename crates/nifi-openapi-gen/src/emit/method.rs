@@ -126,7 +126,7 @@ fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &m
         if stream {
             out.push_str("    /// Streaming variant: yields body chunks as they arrive instead of buffering the whole response.\n    ///\n");
         }
-        out.push_str(&format!("    /// {doc}\n"));
+        out.push_str(&format!("    /// {}\n", doc_line(doc)));
         if let Some(desc) = &ep.description {
             out.push_str("    ///\n");
             for line in desc.lines() {
@@ -199,6 +199,15 @@ fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &m
     out.push_str("    }\n\n");
 }
 
+/// Joins `text` into one line. A line break would end the `///` comment and turn
+/// the rest of the text into code.
+fn doc_line(text: &str) -> String {
+    text.split(['\n', '\r'])
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Appends a `# Parameters` rustdoc section for the path params, query params and
 /// body that have a description.
 fn emit_param_docs(out: &mut String, ep: &Endpoint) {
@@ -220,15 +229,15 @@ fn emit_param_docs(out: &mut String, ep: &Endpoint) {
 
     out.push_str("    ///\n    /// # Parameters\n");
     for (name, doc) in &path_docs {
-        out.push_str(&format!("    /// - `{name}`: {doc}\n"));
+        out.push_str(&format!("    /// - `{name}`: {}\n", doc_line(doc)));
     }
     for (name, doc) in &query_docs {
-        out.push_str(&format!("    /// - `{name}`: {doc}\n"));
+        out.push_str(&format!("    /// - `{name}`: {}\n", doc_line(doc)));
     }
     if let Some(doc) = &ep.body_doc
         && ep.request_type.is_some()
     {
-        out.push_str(&format!("    /// - `body`: {doc}\n"));
+        out.push_str(&format!("    /// - `body`: {}\n", doc_line(doc)));
     }
 }
 
@@ -237,14 +246,14 @@ fn emit_error_and_permission_docs(out: &mut String, ep: &Endpoint) {
     if !ep.success_responses.is_empty() {
         out.push_str("    ///\n    /// # Returns\n");
         for (code, desc) in &ep.success_responses {
-            out.push_str(&format!("    /// - `{code}`: {desc}\n"));
+            out.push_str(&format!("    /// - `{code}`: {}\n", doc_line(desc)));
         }
     }
 
     if !ep.error_responses.is_empty() {
         out.push_str("    ///\n    /// # Errors\n");
         for (code, desc) in &ep.error_responses {
-            out.push_str(&format!("    /// - `{code}`: {desc}\n"));
+            out.push_str(&format!("    /// - `{code}`: {}\n", doc_line(desc)));
         }
     }
 
@@ -252,10 +261,10 @@ fn emit_error_and_permission_docs(out: &mut String, ep: &Endpoint) {
         out.push_str("    ///\n    /// # Permissions\n");
         match policies.len() {
             0 => out.push_str("    /// No authentication required.\n"),
-            1 => out.push_str(&format!("    /// Requires `{}`.\n", policies[0])),
+            1 => out.push_str(&format!("    /// Requires `{}`.\n", doc_line(&policies[0]))),
             _ => {
                 for p in policies {
-                    out.push_str(&format!("    /// - `{p}`\n"));
+                    out.push_str(&format!("    /// - `{}`\n", doc_line(p)));
                 }
             }
         }

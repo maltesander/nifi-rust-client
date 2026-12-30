@@ -232,6 +232,7 @@ pub fn load(path: &str) -> ApiSpec {
         std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read spec at {path}: {e}"));
     let spec: Value =
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("invalid JSON in {path}: {e}"));
+    crate::parser_strict::check_names(&spec, "#");
     let schemas = spec["components"]["schemas"]
         .as_object()
         .unwrap_or_else(|| panic!("missing components.schemas"));
