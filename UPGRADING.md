@@ -27,7 +27,7 @@ If you used dynamic mode:
 | `dynamic::types::X`, `dynamic::api::X` | `types::X`, `api::X` |
 | `wait::processor_state_dynamic` and all other `_dynamic` functions | The same name without `_dynamic` |
 | `client.detected_version()`, `client.detect_version().await` | `client.server_version().await?`. It asks the server once. `login` does not do it any more. |
-| `client.cluster_node_id()` | `client.cluster_node_id().await?`. It asks the server every time and returns errors. |
+| `client.cluster_node_id()` | `client.cluster_node_id().await?`. It asks the server every time and returns errors, so keep the ID if you need it often. |
 | `DynamicClient::new(client)`, `from_client(client)`, `client.inner()` | Not needed, it is the same client |
 | `client.supports(Endpoint::X)` | Compare `server_version()`, or call the method and handle `UnsupportedEndpoint` |
 | `builder.version_strategy(..)` | Delete it. A server that is newer than the client works and logs a warning. |
@@ -52,18 +52,23 @@ let state = ProcessorDtoState::from_wire("RUNNING"); // Option<ProcessorDtoState
 if component.state == Some(ProcessorDtoState::Running) {}
 component.state = Some(ProcessorDtoState::Stopped);
 let state = ProcessorDtoState::from("RUNNING"); // ProcessorDtoState
+
+// If you want to keep working with text
+let state: String = component.state.map(String::from).unwrap_or_default();
+let state: Option<&str> = component.state.as_ref().map(|s| s.as_str());
+component.state = Some("STOPPED".into());
 ```
 
 - They have a new variant `Unknown(String)` for values this client does not know. A `match` needs a
   `_` arm, because new NiFi versions add values.
 - They are not `Copy` any more. Use `.clone()` or borrow them.
 - They have no `Default`. Leave the field `None` or name a value.
-- To get the text, use `as_str()` or `to_string()`.
 - `NifiError::UnsupportedEnumVariant` is gone. The server checks values that it does not know.
 
 **Structs** are no longer `#[non_exhaustive]` in dynamic mode, so you can write literals. End them
 with `..Default::default()` and patterns with `..`. Otherwise your code stops compiling when a new
-NiFi version, or a feature that another crate enables, adds a field.
+NiFi version, or a feature that another crate enables, adds a field. Clippy now suggests literals
+(`field_reassign_with_default`) where you assign the fields one by one.
 
 **Errors.** `UnsupportedEndpoint` and `UnsupportedQueryParam` have the fields `server_version` and
 `available` instead of `version`, `detected_version` and `supported_in`. `InvalidServerVersion` is
@@ -77,9 +82,9 @@ new.
 
 ### nifi-openapi-gen
 
-- `GenerateConfig::dynamic` and `GenerateConfig::from_cargo_env` are gone, `generate_client` takes no
-  config, and it writes `api/`, `types/` and `newest.rs`
-  instead of one directory per version.
+- `GenerateConfig::dynamic` and `GenerateConfig::from_cargo_env` are gone.
+- `generate_client` takes no config. It writes `api/`, `types/` and `newest.rs` instead of one
+  directory per version.
 
 ## 0.18.0
 
