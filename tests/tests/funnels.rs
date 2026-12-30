@@ -33,7 +33,7 @@ async fn funnel_crud_lifecycle() {
         .and_then(|r| r.version)
         .expect("created funnel has no revision version");
 
-    // Get — verify it exists
+    // Get: verify it exists
     let fetched = client
         .funnels()
         .get_funnel(&funnel_id)
@@ -41,7 +41,7 @@ async fn funnel_crud_lifecycle() {
         .expect("failed to get funnel");
     assert_eq!(fetched.id.as_deref(), Some(funnel_id.as_str()));
 
-    // Update — move position
+    // Update: move position
     let update_body = FunnelEntity {
         id: Some(funnel_id.clone()),
         component: Some(FunnelDto {

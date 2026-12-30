@@ -29,7 +29,7 @@ async fn user_crud_lifecycle() {
         .and_then(|r| r.version)
         .expect("created user has no revision version");
 
-    // Get — verify identity
+    // Get: verify identity
     let fetched = client
         .tenants()
         .get_user(&user_id)
@@ -43,7 +43,7 @@ async fn user_crud_lifecycle() {
         Some("test-user-lifecycle@example.com")
     );
 
-    // Update — change identity
+    // Update: change identity
     let update_body = UserEntity {
         id: Some(user_id.clone()),
         component: Some(UserDto {
@@ -117,7 +117,7 @@ async fn user_group_crud_lifecycle() {
         .and_then(|r| r.version)
         .expect("created group has no revision version");
 
-    // Get — verify identity
+    // Get: verify identity
     let fetched = client
         .tenants()
         .get_user_group(&group_id)
@@ -131,7 +131,7 @@ async fn user_group_crud_lifecycle() {
         Some("test-group-lifecycle")
     );
 
-    // Update — rename
+    // Update: rename
     let update_body = UserGroupEntity {
         id: Some(group_id.clone()),
         component: Some(UserGroupDto {

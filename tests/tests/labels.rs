@@ -36,7 +36,7 @@ async fn label_crud_lifecycle() {
         .and_then(|r| r.version)
         .expect("created label has no revision version");
 
-    // Get — verify text
+    // Get: verify text
     let fetched = client
         .labels()
         .get_label(&label_id)
@@ -47,7 +47,7 @@ async fn label_crud_lifecycle() {
         Some("test label")
     );
 
-    // Update — change text
+    // Update: change text
     let update_body = LabelEntity {
         id: Some(label_id.clone()),
         component: Some(LabelDto {

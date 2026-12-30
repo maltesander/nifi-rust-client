@@ -1,29 +1,26 @@
 # Project Rules
 
-Read and follow @AGENTS.md — it contains architecture, patterns, and procedures.
+Read and follow @AGENTS.md. It contains the architecture, rules and traps.
 
 ## Rules
 
-- Always ask to update @AGENTS.md when architecture and patterns change, or new knowledge is acquired.
-- Always refer to the local OpenAPI specs in `crates/nifi-openapi-gen/specs/*` for NiFi API documentation.
-  OR as backup the Apache NiFi REST docs <https://nifi.apache.org/nifi-docs/rest-api.html> - VERY LARGE, prefer using `curl` and `grep` to search.
-- Always add unit, wiremock or integration tests for new functionality.
-- Always update each README.md for any changes or new features.
+- Ask before updating @AGENTS.md when architecture or patterns change. Keep it short: only what an
+  agent cannot see in the code.
+- Look up the NiFi API in the local OpenAPI specs under `crates/nifi-openapi-gen/specs/`.
+- Add unit, wiremock or integration tests for new functionality.
+- Update the affected README.md for every user-visible change.
 
 ## Scope
 
-- Never modify files outside the scope of the current task.
-- Never add features, refactoring, or "improvements" beyond what was asked.
-- Always ask if unsure whether something is in scope.
+- Do not modify files outside the scope of the current task.
+- Do not add features, refactoring or "improvements" beyond what was asked.
+- Ask if you are unsure whether something is in scope.
 
-## Data Retrieval
+## Reading files
 
-Never read entire files by default. Survey, locate, then extract.
+Locate first, then read only what you need:
 
-1. **Survey first** — check file size before reading (`stat -c%s file`). Files >50 KB must be sliced, not read whole.
-2. **Navigate definitions with ctags** — run `ctags -R .` once to build a tags index, then `grep "^SymbolName" tags` to find the exact file and line of any function, struct, or trait — no file reading needed.
-3. **Locate with Grep** — find patterns, keywords, or usages before reading. Use `-C` for context lines.
-4. **Extract with Read (offset + limit)** — once you know the line range, read only that slice.
-5. **Structured data** — use `jq` for JSON, `yq` for YAML; never read raw markup whole.
-6. **Filesystem survey** — use `tree -L 2 -I '.git|target|node_modules'` instead of recursive `ls`.
-7. **Verify edits with diff** — after editing, `git diff -u` to confirm changes instead of re-reading.
+- Search with `grep`, then read the lines around the match. Do not read files over 50 KB whole.
+- Use `jq` for JSON (the specs are over 1 MB each) and `yq` for YAML.
+- Skip `target/`, `.worktrees/` and `specs/` in searches.
+- Check your edits with `git diff` instead of reading the file again.

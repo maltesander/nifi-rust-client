@@ -196,7 +196,6 @@ async fn inline_json_response_is_printed() {
 }
 
 #[tokio::test]
-#[ignore = "nifi-rust-client sends GET instead of POST for this endpoint"]
 async fn text_response_of_a_post_is_printed() {
     let server = nifi().await;
     Mock::given(method("POST"))

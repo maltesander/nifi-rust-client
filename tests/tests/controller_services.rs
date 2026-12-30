@@ -49,7 +49,7 @@ async fn controller_service_crud_lifecycle() {
         .and_then(|r| r.version)
         .expect("created service has no revision version");
 
-    // Get — verify name.
+    // Get: verify name.
     let fetched = client
         .controller_services()
         .get_controller_service(&svc_id, None)
@@ -60,7 +60,7 @@ async fn controller_service_crud_lifecycle() {
         Some("test-controller-service")
     );
 
-    // Update — rename.
+    // Update: rename.
     let update_body = ControllerServiceEntity {
         id: Some(svc_id.clone()),
         component: Some(ControllerServiceDto {

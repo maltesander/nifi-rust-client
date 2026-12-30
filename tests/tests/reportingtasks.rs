@@ -49,7 +49,7 @@ async fn reporting_task_crud_lifecycle() {
         .and_then(|r| r.version)
         .expect("created reporting task has no revision version");
 
-    // Get — verify name
+    // Get: verify name
     let fetched = client
         .reportingtasks()
         .get_reporting_task(&task_id)
@@ -60,7 +60,7 @@ async fn reporting_task_crud_lifecycle() {
         Some("test-reporting-task")
     );
 
-    // Update — rename
+    // Update: rename
     let update_body = ReportingTaskEntity {
         id: Some(task_id.clone()),
         component: Some(ReportingTaskDto {

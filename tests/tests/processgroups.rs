@@ -78,7 +78,7 @@ async fn process_group_crud_lifecycle() {
         .and_then(|r| r.version)
         .expect("created entity has no revision version");
 
-    // Get — verify it exists with the right name
+    // Get: verify it exists with the right name
     let fetched = client
         .processgroups()
         .get_process_group(&pg_id)
@@ -89,7 +89,7 @@ async fn process_group_crud_lifecycle() {
         Some("test-pg-lifecycle")
     );
 
-    // Update — rename it
+    // Update: rename it
     let update_body = ProcessGroupEntity {
         id: Some(pg_id.clone()),
         component: Some(ProcessGroupDto {
@@ -125,7 +125,7 @@ async fn process_group_crud_lifecycle() {
         .await
         .expect("failed to delete process group");
 
-    // Verify gone — expect an error (404)
+    // Verify gone: expect an error (404)
     let fetch_after_delete = client.processgroups().get_process_group(&pg_id).await;
     assert!(
         fetch_after_delete.is_err(),
@@ -203,7 +203,7 @@ async fn processor_crud_lifecycle() {
         .and_then(|r| r.version)
         .expect("processor has no revision version");
 
-    // Get — verify it exists
+    // Get: verify it exists
     let fetched_proc = client
         .processors()
         .get_processor(&proc_id)

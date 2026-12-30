@@ -31,7 +31,7 @@ async fn parameter_context_crud_lifecycle() {
         .and_then(|r| r.version)
         .expect("created context has no revision version");
 
-    // Get — verify name
+    // Get: verify name
     let fetched = client
         .parametercontexts()
         .get_parameter_context(&ctx_id, None)
@@ -42,7 +42,7 @@ async fn parameter_context_crud_lifecycle() {
         Some("test-param-context")
     );
 
-    // Update — change description (parameter context updates go through an async
+    // Update: change description (parameter context updates go through an async
     // update request; here we use update_parameter_context for the synchronous path)
     let update_body = ParameterContextEntity {
         id: Some(ctx_id.clone()),

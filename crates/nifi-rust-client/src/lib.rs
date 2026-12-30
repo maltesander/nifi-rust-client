@@ -76,7 +76,7 @@
 //!   `UnsupportedEndpoint`, etc.) and helpers like `status_code()` and
 //!   `is_retryable()`.
 //! - [`AuthProvider`] and its impls (`PasswordAuth`, `EnvPasswordAuth`,
-//!   `StaticTokenAuth`) in the [`config::auth`] module — used with
+//!   `StaticTokenAuth`) in the [`config::auth`] module, used with
 //!   [`NifiClientBuilder::auth_provider`] to enable auto-refresh on 401.
 //! - [`config::retry::RetryPolicy`] — exponential-backoff retry on transient
 //!   errors, configured via [`NifiClientBuilder::retry_policy`].

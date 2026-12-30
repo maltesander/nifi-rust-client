@@ -158,7 +158,7 @@ client.login("admin", "password").await?;
 
 | Method | Argument | Description |
 |--------|----------|-------------|
-| `NifiClientBuilder::new(url)` | `&str` | Parse base URL; returns `Err` if invalid |
+| `NifiClientBuilder::new(url)` | `&str` | Scheme, host and port, for example `https://nifi:8443`. Any path is ignored, so a NiFi behind a proxy path prefix is not supported. |
 | `.timeout(d)` | `Duration` | Total request timeout (connect + transfer) |
 | `.connect_timeout(d)` | `Duration` | TCP connect-only timeout |
 | `.proxy(url)` | `Url` | Proxy for all traffic (HTTP and HTTPS) |
@@ -427,7 +427,8 @@ These helpers wait for a component to reach a state:
 - `controller_service_state`: enabled or disabled.
 - `process_group_state`: every component in the group is running or stopped.
 - `process_group_controller_services_state`: every controller service in the group is enabled or
-  disabled. When enabling, services that NiFi reports as `INVALID` are not waited for.
+  disabled. This includes child groups, but not services inherited from parent groups. When enabling,
+  services that NiFi reports as `INVALID` are not waited for.
 
 These helpers wait for a request that NiFi processes in the background. They can delete the
 finished request afterwards (`WaitConfig::cleanup`):
@@ -517,10 +518,10 @@ All methods return `Result<T, NifiError>`:
 | `Conflict { message }` | HTTP 409 (for example, the component is running) |
 | `Api { status, message }` | Any other error status |
 | `Http { source }` | Network error, or a response that could not be read |
-| `Auth { message }` | Logging in failed |
+| `Auth { message }` | Logging in failed. A temporary failure (HTTP 408, 429 or 5xx) is `Api`. |
 | `Timeout { operation }` | A `wait::` helper ran out of time |
 | `MissingField { path }` | A field you required with `require!` was `None` |
-| `Configuration { message }` | Invalid client configuration |
+| `Configuration { message }` | Invalid client configuration, or a path parameter that is `.` or `..` |
 | `InvalidBaseUrl { source }` | The base URL could not be parsed |
 | `InvalidCertificate { source }` | The CA certificate is not valid |
 | `UnsupportedVersion { detected }` | Dynamic mode: this NiFi version is not supported |

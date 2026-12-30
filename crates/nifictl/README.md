@@ -203,7 +203,7 @@ nifictl processors update-run-status proc-1 \
 | Command | Description |
 |---------|-------------|
 | `nifictl login` | Log in and cache the token |
-| `nifictl logout` | Delete the cached token |
+| `nifictl logout` | Delete the cached token. NiFi still accepts it until it expires. |
 | `nifictl status` | Show the name, version and build of the NiFi server |
 
 ### Process group commands (`ops`)
@@ -231,10 +231,11 @@ fails.
 
 The file option is called `--output-file` because `--output` selects the output format.
 
-**Running components.** NiFi does not replace a flow while its components are running. With
-`--stop-first`, `nifictl` stops the group, waits until it has stopped (at most `--wait-timeout`),
-replaces the flow and starts the group again. If a step fails after the stop, a warning tells you
-which state the group is in.
+**Running components.** NiFi can replace the flow of a running group. It stops the processors that
+the new flow changes and does not start them again. With `--stop-first`, `nifictl` stops the whole
+group, waits until it has stopped (at most `--wait-timeout`), replaces the flow and then starts the
+whole group. It does so even if the group was stopped before. If a step fails after the stop, a
+warning tells you which state the group is in.
 
 **Parameter contexts.** A flow refers to parameter contexts by name. If they do not exist on the
 target, NiFi returns an error. Create them first with `nifictl parameter-contexts`.
