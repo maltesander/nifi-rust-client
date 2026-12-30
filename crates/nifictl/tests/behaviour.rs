@@ -846,3 +846,19 @@ async fn failed_replace_reports_the_stopped_group_and_keeps_the_exit_code() {
     assert!(err.contains("process group 'pg' is still stopped"), "{err}");
     assert!(err.contains("busy"), "{err}");
 }
+
+// ── --version ──────────────────────────────────────────────────────────────
+
+#[test]
+fn version_lists_every_supported_nifi_version() {
+    let output = nifictl().arg("--version").output().unwrap();
+    let text = stdout(&output);
+    for entry in std::fs::read_dir(nifi_openapi_gen_specs()).unwrap() {
+        let version = entry.unwrap().file_name().into_string().unwrap();
+        assert!(text.contains(&version), "missing {version} in: {text}");
+    }
+}
+
+fn nifi_openapi_gen_specs() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../nifi-openapi-gen/specs")
+}

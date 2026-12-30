@@ -10,17 +10,12 @@ use std::path::PathBuf;
 use crate::generated;
 use crate::output::OutputFormat;
 
-/// Multi-line `--version` output: nifictl version on the first line,
-/// then the list of supported NiFi spec versions and the default.
-///
-/// Hardcoded rather than enumerating Cargo features at compile time —
-/// the feature set is small and cheaply updated, and trying to derive
-/// it from `cfg!(feature = "nifi-x-y-z")` requires expanding a fixed
-/// list anyway.
+/// `--version` output. `build.rs` collects the NiFi versions from the
+/// OpenAPI specs that the client is generated from.
 const LONG_VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
-    "\n",
-    "Supports NiFi: 2.6.0, 2.7.2, 2.8.0, 2.9.0 (default)"
+    "\nSupports NiFi: ",
+    env!("NIFICTL_NIFI_VERSIONS")
 );
 
 #[derive(clap::Parser)]
