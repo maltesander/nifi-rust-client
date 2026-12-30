@@ -83,6 +83,40 @@ pub enum NifiError {
         message: String,
     },
 
+    /// The server reported a version that could not be read.
+    #[snafu(display("Cannot read the NiFi version '{version}'"))]
+    InvalidServerVersion {
+        /// What the server reported.
+        version: String,
+    },
+
+    /// The server does not have this endpoint. The request was not sent.
+    #[snafu(display("{endpoint} is not available in NiFi {server_version}, only in {available}"))]
+    EndpointNotAvailable {
+        /// Method and path, for example `GET /connectors/{id}`.
+        endpoint: String,
+        /// Version of the server.
+        server_version: semver::Version,
+        /// The versions that have it, for example `2.9 or newer`.
+        available: String,
+    },
+
+    /// The server does not know a query parameter that was set. The request was
+    /// not sent.
+    #[snafu(display(
+        "Query parameter {param} of {endpoint} is not available in NiFi {server_version}, only in {available}"
+    ))]
+    QueryParamNotAvailable {
+        /// Method and path, for example `GET /flow/metrics/{producer}`.
+        endpoint: String,
+        /// Name of the parameter in the URL.
+        param: String,
+        /// Version of the server.
+        server_version: semver::Version,
+        /// The versions that have it, for example `2.9 or newer`.
+        available: String,
+    },
+
     /// The detected NiFi version is not compiled into this client build.
     ///
     /// Enable the matching `nifi-x-y-z` feature flag or use the `dynamic` feature.

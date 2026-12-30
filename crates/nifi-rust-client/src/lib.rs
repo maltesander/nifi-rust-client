@@ -130,6 +130,8 @@ pub mod pagination;
 mod require;
 pub mod streaming;
 mod url;
+#[allow(dead_code)] // The checks are called by the generated unified client.
+mod version;
 pub mod wait;
 pub use builder::NifiClientBuilder;
 pub use bytes::Bytes;
@@ -138,6 +140,8 @@ pub use compat::FlexibleString;
 pub use config::auth::AuthProvider;
 pub use error::NifiError;
 pub use require::RequireField;
+// The type that `NifiClient::server_version` returns.
+pub use semver::Version;
 pub use streaming::BytesStream;
 // Re-exported so consumers of [`NifiClient::token`] / [`NifiClient::set_token`]
 // can name the wrapper without taking a direct dependency on the `zeroize` crate.
