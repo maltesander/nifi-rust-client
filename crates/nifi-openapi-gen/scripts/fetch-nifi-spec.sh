@@ -7,50 +7,40 @@
 # The spec is saved as:
 #   $OUT_DIR/<version>/nifi-api.json
 #
-# For brand-new versions an empty $OUT_DIR/<version>/fn_names.txt golden is also
-# seeded (never clobbering an existing one) so the generator's Overwrite step,
-# which requires the file to pre-exist, can populate it on the next run.
+# For a new version, an empty $OUT_DIR/<version>/fn_names.txt is created too.
+# The generator fills it in on its next run. An existing file is left alone.
 #
 # Environment variables:
 #   NIFI_URL         Base URL of NiFi        (default: https://localhost:8443)
 #   NIFI_USERNAME    Login username          (default: admin)
 #   NIFI_PASSWORD    Login password          (default: adminpassword123)
-#   NIFI_VERSION     Target version, e.g. 2.11.0 — required by the dist method
-#   NIFI_SOURCE      auto|docker|http|dist   (default: auto — try each in order)
+#   NIFI_VERSION     Version to fetch, e.g. 2.13.0. Required by the dist method.
+#                    The other methods refuse a server with a different version.
+#   NIFI_SOURCE      auto|docker|http|dist   (default: auto, which tries each in order)
 #   NIFI_DIST_ZIP    Path to an already-downloaded nifi-<version>-bin.zip
 #   NIFI_DIST_CACHE  Download cache dir      (default: $TMPDIR/nifi-dist-cache)
 #   OUT_DIR          Destination directory   (default: <workspace>/crates/nifi-openapi-gen/specs)
 #   COMPOSE_FILE     docker-compose.yml      (default: <workspace>/tests/docker-compose.yml)
 #
-# The version subdirectory is always determined from the artifact the spec was
-# read out of — never from NIFI_VERSION directly.
+# The output directory is named after the version found in the server or archive.
+#
+# Methods, in the order they are tried:
+#   1. docker: copies the spec out of the running `nifi` compose service.
+#   2. http:   logs in to a running NiFi and downloads the spec.
+#   3. dist:   downloads nifi-<version>-bin.zip from apache.org and extracts the
+#              spec. This needs no running NiFi. Use it when a release is out but
+#              its Docker image is not. Requires NIFI_VERSION or NIFI_DIST_ZIP.
 #
 # Examples:
-#   # Save to the default location inside the workspace:
-#   ./crates/nifi-openapi-gen/scripts/fetch-nifi-spec.sh
-#
-#   # Save to a custom directory (e.g. target/):
+#   # Save to a custom directory:
 #   OUT_DIR=target/specs ./crates/nifi-openapi-gen/scripts/fetch-nifi-spec.sh
 #
-#   # Use a non-default docker-compose file:
-#   COMPOSE_FILE=/other/docker-compose.yml ./crates/nifi-openapi-gen/scripts/fetch-nifi-spec.sh
+#   # Fetch a release without a running NiFi:
+#   NIFI_VERSION=2.13.0 NIFI_SOURCE=dist ./crates/nifi-openapi-gen/scripts/fetch-nifi-spec.sh
 #
-#   # No running NiFi — pull the release archive from apache.org:
-#   NIFI_VERSION=2.11.0 NIFI_SOURCE=dist ./crates/nifi-openapi-gen/scripts/fetch-nifi-spec.sh
-#
-#   # Reuse an archive you already have on disk:
-#   NIFI_SOURCE=dist NIFI_DIST_ZIP=~/Downloads/nifi-2.11.0-bin.zip \
+#   # Reuse an archive you already have:
+#   NIFI_SOURCE=dist NIFI_DIST_ZIP=~/Downloads/nifi-2.13.0-bin.zip \
 #     ./crates/nifi-openapi-gen/scripts/fetch-nifi-spec.sh
-#
-# The script tries three methods in order:
-#   1. Docker exec — reads the spec directly from the running container
-#      (most reliable; requires the NiFi service to be running via docker compose)
-#   2. HTTP — logs in, gets version from /nifi-api/flow/about, downloads spec
-#      (fallback for non-Docker deployments)
-#   3. Apache dist — downloads nifi-<version>-bin.zip from apache.org and digs
-#      the spec out of it. Needs no running NiFi at all, which makes it the way
-#      in when a release is published on downloads.apache.org before its Docker
-#      image lands. Requires NIFI_VERSION (or NIFI_DIST_ZIP).
 
 set -euo pipefail
 
@@ -75,17 +65,33 @@ case "$NIFI_SOURCE" in
     ;;
 esac
 
-# Scratch dir for the dist method's nested-archive unpacking; set lazily by
-# try_dist. Single-quoted so $WORK_DIR is expanded when the trap fires, and
-# guarded so an unset WORK_DIR can't turn into `rm -rf ''`.
-WORK_DIR=""
-trap 'if [[ -n "$WORK_DIR" ]]; then rm -rf "$WORK_DIR"; fi' EXIT
+# Scratch directory for downloads and unpacked archives, removed on exit.
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
 
-# Seed an empty fn_names.txt golden for brand-new versions so the generator's
-# Overwrite step (which requires the file to pre-exist) can populate it.
-# Never clobber an existing golden.
-seed_golden() {
-  [[ -f "$1/fn_names.txt" ]] || : >"$1/fn_names.txt"
+# Succeed when NIFI_VERSION is unset or matches the version we found.
+check_version() {
+  if [[ -n "$NIFI_VERSION" && "$NIFI_VERSION" != "$1" ]]; then
+    echo "  found NiFi $1, but NIFI_VERSION=$NIFI_VERSION was requested, skipping." >&2
+    return 1
+  fi
+}
+
+# Install the spec in file $1 as version $2, but only if it looks complete.
+# The caller's `set -e` is off inside `if` conditions, so check every step.
+install_spec() {
+  local file="$1" out_dir="$SPECS_BASE/$2"
+  if [[ "$(head -c 1 "$file" 2>/dev/null)" != "{" || "$(tail -c 2 "$file" | tr -d '[:space:]')" != *"}" ]] ||
+    ! grep -q '"paths"' "$file"; then
+    echo "ERROR: the fetched spec is empty or incomplete." >&2
+    return 1
+  fi
+  mkdir -p "$out_dir" || return 1
+  mv "$file" "$out_dir/nifi-api.json" || return 1
+  if [[ ! -f "$out_dir/fn_names.txt" ]]; then
+    : >"$out_dir/fn_names.txt" || return 1
+  fi
+  echo "Wrote spec to $out_dir/nifi-api.json"
 }
 
 # True when $1 is the method the caller asked for (or when nothing was pinned).
@@ -98,12 +104,13 @@ try_docker() {
   if ! command -v docker &>/dev/null; then
     return 1
   fi
-  if ! docker compose -f "$COMPOSE_FILE" ps --services --filter status=running 2>/dev/null |
-    grep -q "^nifi$"; then
+  local services
+  services=$(docker compose -f "$COMPOSE_FILE" ps --services --filter status=running 2>/dev/null) || return 1
+  if ! grep -q "^nifi$" <<<"$services"; then
     return 1
   fi
 
-  echo "NiFi detected in Docker — extracting spec from container..."
+  echo "NiFi detected in Docker, extracting the spec from the container..."
 
   local war_dir
   war_dir=$(docker compose -f "$COMPOSE_FILE" exec -T nifi \
@@ -113,25 +120,23 @@ try_docker() {
   if [[ -z "$war_dir" ]]; then
     echo "ERROR: nifi-web-api-*.war directory not found in container." >&2
     echo "NiFi may still be starting up. Check: docker compose -f $COMPOSE_FILE logs nifi" >&2
-    exit 1
+    return 1
   fi
 
   # nifi-web-api-2.8.0.war → 2.8.0
-  local version out_dir
-  version=$(echo "$war_dir" | sed 's/nifi-web-api-\(.*\)\.war/\1/')
+  local version="${war_dir#nifi-web-api-}"
+  version="${version%.war}"
   echo "NiFi version: $version"
+  check_version "$version" || return 1
 
-  out_dir="$SPECS_BASE/$version"
-  mkdir -p "$out_dir"
-
-  docker compose -f "$COMPOSE_FILE" exec -T nifi \
+  if ! docker compose -f "$COMPOSE_FILE" exec -T nifi \
     cat "/opt/nifi/nifi-current/work/jetty/$war_dir/webapp/docs/rest-api/swagger.json" \
-    >"$out_dir/nifi-api.json"
+    >"$WORK_DIR/swagger.json"; then
+    echo "ERROR: could not read swagger.json from the container." >&2
+    return 1
+  fi
 
-  seed_golden "$out_dir"
-
-  echo "Wrote spec to $out_dir/nifi-api.json"
-  return 0
+  install_spec "$WORK_DIR/swagger.json" "$version"
 }
 
 # ── Method 2: HTTP ───────────────────────────────────────────────────────────
@@ -139,11 +144,11 @@ try_http() {
   echo "Trying HTTP against $NIFI_URL ..."
 
   if ! command -v curl &>/dev/null; then
-    echo "  curl is required for HTTP-based extraction — skipping." >&2
+    echo "  curl is required for the http method, skipping." >&2
     return 1
   fi
   if ! command -v python3 &>/dev/null; then
-    echo "  python3 is required for JSON parsing in HTTP mode — skipping." >&2
+    echo "  python3 is required to parse JSON in the http method, skipping." >&2
     return 1
   fi
 
@@ -154,7 +159,7 @@ try_http() {
     --data-urlencode "password=$NIFI_PASSWORD")
 
   if [[ -z "$token" ]]; then
-    echo "  login failed — check NIFI_URL, NIFI_USERNAME, NIFI_PASSWORD." >&2
+    echo "  login failed, check NIFI_URL, NIFI_USERNAME, NIFI_PASSWORD." >&2
     return 1
   fi
 
@@ -171,45 +176,39 @@ try_http() {
   fi
 
   echo "NiFi version: $version"
+  check_version "$version" || return 1
 
-  local out_dir http_status
-  out_dir="$SPECS_BASE/$version"
-  mkdir -p "$out_dir"
-
-  # The swagger.json is in the war webapp at /nifi-api/docs/rest-api/swagger.json
+  # The web app serves the spec at /nifi-api/docs/rest-api/swagger.json
+  local http_status
   http_status=$(curl -sk \
     -H "Authorization: Bearer $token" \
-    -o "$out_dir/nifi-api.json" \
+    -o "$WORK_DIR/swagger.json" \
     -w "%{http_code}" \
     "$NIFI_URL/nifi-api/docs/rest-api/swagger.json")
 
   if [[ "$http_status" != "200" ]]; then
-    rm -f "$out_dir/nifi-api.json"
     echo "  GET /nifi-api/docs/rest-api/swagger.json returned HTTP $http_status" >&2
     return 1
   fi
 
-  seed_golden "$out_dir"
-
-  echo "Wrote spec to $out_dir/nifi-api.json"
-  return 0
+  install_spec "$WORK_DIR/swagger.json" "$version"
 }
 
 # ── Method 3: Apache dist archive ────────────────────────────────────────────
 
-# Verify $1 against the .sha512 published next to $2. A missing sha512sum or an
-# unreachable checksum file downgrades to a warning; a genuine mismatch fails.
+# Check file $1 against the published checksum at URL $2. A mismatch is an error.
+# If sha512sum or the checksum file is unavailable, print a warning and continue.
 verify_sha512() {
   local file="$1" url="$2" expected actual
 
   if ! command -v sha512sum &>/dev/null; then
-    echo "  WARNING: sha512sum not found — skipping checksum verification." >&2
+    echo "  WARNING: sha512sum not found, skipping checksum verification." >&2
     return 0
   fi
 
   expected=$(curl -fsSL "$url" 2>/dev/null | tr -d '\n' | grep -oE '[0-9a-fA-F]{128}' | head -1)
   if [[ -z "$expected" ]]; then
-    echo "  WARNING: could not fetch $url — skipping checksum verification." >&2
+    echo "  WARNING: could not fetch $url, skipping checksum verification." >&2
     return 0
   fi
 
@@ -253,7 +252,7 @@ try_dist() {
   local tool
   for tool in curl unzip; do
     if ! command -v "$tool" &>/dev/null; then
-      echo "  $tool is required for dist extraction — skipping." >&2
+      echo "  $tool is required for the dist method, skipping." >&2
       return 1
     fi
   done
@@ -267,7 +266,7 @@ try_dist() {
     echo "Extracting spec from $zip ..."
   else
     if [[ -z "$NIFI_VERSION" ]]; then
-      echo "  dist extraction needs NIFI_VERSION (e.g. NIFI_VERSION=2.11.0) or NIFI_DIST_ZIP — skipping." >&2
+      echo "  the dist method needs NIFI_VERSION (e.g. 2.13.0) or NIFI_DIST_ZIP, skipping." >&2
       return 1
     fi
     echo "Extracting spec from the Apache release archive for $NIFI_VERSION ..."
@@ -292,13 +291,16 @@ try_dist() {
     return 1
   fi
 
-  # nifi-2.11.0/lib/nifi-server-nar-2.11.0.nar → 2.11.0
+  # nifi-2.13.0/lib/nifi-server-nar-2.13.0.nar → 2.13.0
   local version
   version=$(basename "$nar_entry" | sed 's/nifi-server-nar-\(.*\)\.nar/\1/')
   echo "NiFi version: $version"
+  check_version "$version" || return 1
 
-  WORK_DIR=$(mktemp -d)
-  unzip -p "$zip" "$nar_entry" >"$WORK_DIR/server.nar"
+  if ! unzip -p "$zip" "$nar_entry" >"$WORK_DIR/server.nar"; then
+    echo "ERROR: could not extract $nar_entry from $zip" >&2
+    return 1
+  fi
 
   local war_entry
   war_entry=$(unzip -Z1 "$WORK_DIR/server.nar" '*/nifi-web-api-*.war' 2>/dev/null | head -1)
@@ -306,23 +308,17 @@ try_dist() {
     echo "ERROR: nifi-web-api-*.war not found in $nar_entry" >&2
     return 1
   fi
-  unzip -p "$WORK_DIR/server.nar" "$war_entry" >"$WORK_DIR/nifi-web-api.war"
-
-  local out_dir
-  out_dir="$SPECS_BASE/$version"
-  mkdir -p "$out_dir"
-
+  if ! unzip -p "$WORK_DIR/server.nar" "$war_entry" >"$WORK_DIR/nifi-web-api.war"; then
+    echo "ERROR: could not extract $war_entry" >&2
+    return 1
+  fi
   if ! unzip -p "$WORK_DIR/nifi-web-api.war" 'docs/rest-api/swagger.json' \
-    >"$out_dir/nifi-api.json"; then
-    rm -f "$out_dir/nifi-api.json"
+    >"$WORK_DIR/swagger.json"; then
     echo "ERROR: docs/rest-api/swagger.json not found in $war_entry" >&2
     return 1
   fi
 
-  seed_golden "$out_dir"
-
-  echo "Wrote spec to $out_dir/nifi-api.json"
-  return 0
+  install_spec "$WORK_DIR/swagger.json" "$version"
 }
 
 # ── Driver ───────────────────────────────────────────────────────────────────
