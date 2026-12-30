@@ -134,7 +134,10 @@ hint: set NIFI_PASSWORD or pass --password
 ```
 
 The token is cached in a file that only you can read (mode `0600` on Unix). It belongs to one URL
-and username. If you change either, log in again.
+and username, so it is never sent to another server. If NiFi rejects the token and a password is
+available, `nifictl` logs in again by itself.
+
+Contexts with token or mTLS auth do not need `login`. It only checks the connection for them.
 
 ### Token expiry
 
@@ -144,7 +147,8 @@ and username. If you change either, log in again.
 warning: token expires in 42m
 ```
 
-`nifictl` does not refresh tokens. Run `nifictl login` again to get a new one.
+When the token has expired, commands log in with the password if there is one. Otherwise run
+`nifictl login` again.
 
 ## Output formats
 
@@ -152,7 +156,7 @@ warning: token expires in 42m
 |------|--------|
 | `-o auto` | A table in a terminal, JSON when piped (default) |
 | `-o json` | Indented JSON |
-| `-o json-compact` | One-line JSON. Lists print one item per line. |
+| `-o json-compact` | One-line JSON |
 | `-o yaml` | YAML |
 | `-o raw` | Same as `json-compact` |
 
@@ -228,8 +232,9 @@ fails.
 The file option is called `--output-file` because `--output` selects the output format.
 
 **Running components.** NiFi does not replace a flow while its components are running. With
-`--stop-first`, `nifictl` stops the group, waits until it has stopped, replaces the flow and starts
-the group again. If the last step fails, you get an error, but the new flow stays in place.
+`--stop-first`, `nifictl` stops the group, waits until it has stopped (at most `--wait-timeout`),
+replaces the flow and starts the group again. If a step fails after the stop, a warning tells you
+which state the group is in.
 
 **Parameter contexts.** A flow refers to parameter contexts by name. If they do not exist on the
 target, NiFi returns an error. Create them first with `nifictl parameter-contexts`.
@@ -252,7 +257,8 @@ nifictl --context prod flow replace "$TARGET_PG_ID" flow.json --stop-first --yes
 ### `--dry-run`
 
 With `--dry-run`, `nifictl` prints the request it would send and exits with code 0. It does not
-contact the server, so no login is needed. This also works for commands that only read. `login`,
+contact the server, so no login is needed. This also works for commands that only read. The
+`flow` shortcut commands print it to stderr, all others to stdout. `login`,
 `logout`, `status` and `config` ignore the flag.
 
 ```bash
@@ -356,7 +362,7 @@ Some errors come with a hint:
 | Condition | Hint |
 |-----------|------|
 | HTTP 401 | `run 'nifictl login'` |
-| HTTP 403 | `user lacks the required NiFi policy, check /users in the UI` |
+| HTTP 403 | `user lacks the required NiFi policy; check /users in the UI` |
 | HTTP 404 | `verify the id; use 'nifictl <resource> --help' to find list-style verbs, or 'nifictl status' for the NiFi version` |
 | TLS handshake / certificate error | `pass --insecure for dev environments only` |
 

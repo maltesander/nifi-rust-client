@@ -90,7 +90,7 @@ pub(crate) struct GlobalArgs {
     #[arg(long = "wait-timeout", global = true, default_value = "30s")]
     pub(crate) wait_timeout: String,
 
-    /// Print the request that would be sent and exit; send nothing
+    /// Print the request without sending it (no effect on login, logout, status and config)
     #[arg(long = "dry-run", global = true)]
     pub(crate) dry_run: bool,
 
