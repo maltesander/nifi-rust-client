@@ -1347,6 +1347,32 @@ async fn pg_controller_services_enabled_ignores_invalid() {
     assert!(entity.controller_services.is_some());
 }
 
+/// NiFi 2.6 leaves an invalid service in `ENABLING`. A dependent service looks
+/// the same for a moment, so the state must last before it counts.
+#[tokio::test]
+async fn pg_controller_services_enabled_ignores_lasting_enabling_invalid() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(cs_list(json!([
+            cs("ENABLED", "VALID"),
+            cs("ENABLING", "INVALID")
+        ]))))
+        .mount(&server)
+        .await;
+    let client = common::client_with_token(&server).await;
+    let wait = |timeout_ms| {
+        wait::process_group_controller_services_state(
+            &client,
+            "pg-1",
+            ControllerServiceTargetState::Enabled,
+            fast_config(timeout_ms),
+        )
+    };
+
+    assert!(matches!(wait(500).await, Err(NifiError::Timeout { .. })));
+    wait(10_000).await.unwrap();
+}
+
 #[tokio::test]
 async fn pg_controller_services_enabled_times_out_while_valid_disabled() {
     // A VALID+DISABLED service has not yet transitioned → must keep polling → timeout.

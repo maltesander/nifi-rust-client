@@ -4,6 +4,11 @@
 //! mode. `wait` re-exports it under its plain name in static mode and with a
 //! `_dynamic` suffix in dynamic mode.
 
+use std::cell::Cell;
+use std::time::Duration;
+
+use tokio::time::Instant;
+
 use super::{
     ControllerServiceTargetState, PollOutcome, ProcessGroupTargetState, ProcessorTargetState,
     WaitConfig, poll_request, poll_until, terminal_outcome,
@@ -111,8 +116,10 @@ pub async fn process_group_state(
 /// from parent groups do not.
 ///
 /// For `Disabled`, every service must be `DISABLED`. For `Enabled`, every
-/// service must be `ENABLED`, or `DISABLED` with validation status `INVALID`
-/// (such a service cannot be enabled, so waiting for it would never end).
+/// service must be `ENABLED` or unable to get there, that is have the validation
+/// status `INVALID`. Such a service stays `DISABLED`, or `ENABLING` on NiFi 2.6.
+/// The latter counts only after two seconds, because a service is also `INVALID`
+/// while one that it depends on is still being enabled.
 ///
 /// Returns immediately if the services are already in the target state or if
 /// there are none. Returns [`NifiError::Timeout`] on timeout.
@@ -122,29 +129,46 @@ pub async fn process_group_controller_services_state(
     target: ControllerServiceTargetState,
     config: WaitConfig,
 ) -> Result<ControllerServicesEntity, NifiError> {
+    const INVALID_GRACE: Duration = Duration::from_secs(2);
+
     let wire = target.wire_value();
     let op = format!("wait_for_process_group_controller_services_state({pg_id}, {wire})");
     let api = client.flow();
+    // Since when only invalid services are still being enabled.
+    let stuck_since = Cell::new(None);
     poll_until(
         &config,
         &op,
         || api.get_controller_services_from_group(pg_id, Some(false), Some(true), None, None),
         |entity: &ControllerServicesEntity| {
+            let mut stuck = false;
             let mut services = entity.controller_services.iter().flatten();
-            PollOutcome::ready_if(services.all(|service| {
+            let settled = services.all(|service| {
                 let Some(component) = service.component.as_ref() else {
                     return false;
                 };
-                let Some(state) = component.state.as_ref() else {
+                let Some(state) = component.state.as_ref().map(|s| s.as_str()) else {
                     return false;
                 };
-                let cannot_enable = state.as_str() == ControllerServiceDtoState::Disabled.as_str()
-                    && component.validation_status.as_ref().is_some_and(|v| {
-                        v.as_str() == ControllerServiceDtoValidationStatus::Invalid.as_str()
-                    });
-                state.as_str() == wire
-                    || (target == ControllerServiceTargetState::Enabled && cannot_enable)
-            }))
+                if state == wire {
+                    return true;
+                }
+                let invalid = component.validation_status.as_ref().is_some_and(|v| {
+                    v.as_str() == ControllerServiceDtoValidationStatus::Invalid.as_str()
+                });
+                if target != ControllerServiceTargetState::Enabled || !invalid {
+                    return false;
+                }
+                stuck |= state == ControllerServiceDtoState::Enabling.as_str();
+                stuck || state == ControllerServiceDtoState::Disabled.as_str()
+            });
+            if !(settled && stuck) {
+                stuck_since.set(None);
+                return PollOutcome::ready_if(settled);
+            }
+            let since = stuck_since.get().unwrap_or_else(Instant::now);
+            stuck_since.set(Some(since));
+            PollOutcome::ready_if(since.elapsed() >= INVALID_GRACE)
         },
     )
     .await
