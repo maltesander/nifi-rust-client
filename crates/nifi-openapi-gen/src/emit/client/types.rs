@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::emit::common::{InlineEnumMode, extract_inline_enum_variants, field_type_to_rust};
+use crate::emit::common::{extract_inline_enum_variants, field_type_to_rust};
 use crate::emit::enums::{EnumVariant, emit_enum};
 use crate::emit::types_shared::{self, TypeOwners};
 use crate::non_additive_overrides::NonAdditiveOverride;
@@ -136,11 +136,7 @@ fn emit_struct(
             _ => None,
         });
 
-        let mode = InlineEnumMode::Extract {
-            struct_name: name,
-            field_name,
-        };
-        let rust_type = |field: &Field| field_type_to_rust(&field.ty, name, mode);
+        let rust_type = |field: &Field| field_type_to_rust(&field.ty, name, field_name);
         let mut rust_ty = rust_type(field);
         let same_in_all = (0..index.versions.len()).all(|v| {
             index

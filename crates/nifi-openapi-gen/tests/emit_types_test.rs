@@ -1,11 +1,13 @@
-use nifi_openapi_gen::emit::emit_types;
+mod common;
+
+use common::emit_dir;
 use nifi_openapi_gen::parser::{
     ApiSpec, Endpoint, Field, FieldType, HttpMethod, PathParam, TagGroup, TypeDef, TypeKind,
 };
 
 /// Join all generated file contents for assertions across all files.
 fn all_output(spec: &ApiSpec) -> String {
-    emit_types(spec)
+    emit_dir(spec, "types")
         .into_iter()
         .map(|(_, content)| content)
         .collect::<Vec<_>>()
@@ -14,7 +16,7 @@ fn all_output(spec: &ApiSpec) -> String {
 
 /// Returns content of a specific output file.
 fn file_output(spec: &ApiSpec, filename: &str) -> String {
-    emit_types(spec)
+    emit_dir(spec, "types")
         .into_iter()
         .find(|(name, _)| name == filename)
         .map(|(_, content)| content)
@@ -81,16 +83,19 @@ fn emit_entity_wrapper() {
             inner: "AboutDto".into(),
         },
         fields: vec![],
-        doc: None,
+        doc: Some("Wraps the about info.".into()),
     }]);
     let out = all_output(&spec);
     assert!(
         out.contains("pub struct AboutEntity"),
         "missing entity: {out}"
     );
+    assert!(out.contains("/// Wraps the about info."), "{out}");
     assert!(
-        out.contains("pub about: Option<AboutDto>"),
-        "missing field: {out}"
+        out.contains(
+            "#[serde(skip_serializing_if = \"Option::is_none\")]\n    pub about: Option<AboutDto>"
+        ),
+        "an unset field must be left out: {out}"
     );
 }
 
@@ -147,7 +152,7 @@ fn emit_field_types() {
 #[test]
 fn emit_returns_multiple_files() {
     let spec = spec_with_types(vec![]);
-    let files = emit_types(&spec);
+    let files = emit_dir(&spec, "types");
     let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
     assert!(names.contains(&"mod.rs"), "missing mod.rs: {names:?}");
     assert!(names.contains(&"common.rs"), "missing common.rs: {names:?}");
@@ -331,7 +336,6 @@ fn mod_rs_reexports_all_modules() {
 
 #[test]
 fn emit_string_enum_generates_enum_and_display() {
-    use nifi_openapi_gen::emit::emit_types;
     use nifi_openapi_gen::parser::{ApiSpec, TypeDef, TypeKind};
 
     let spec = ApiSpec {
@@ -345,7 +349,7 @@ fn emit_string_enum_generates_enum_and_display() {
     };
 
     // find the file that contains this type, with no tags it goes to common.rs
-    let files = emit_types(&spec);
+    let files = emit_dir(&spec, "types");
     let common = files.iter().find(|(n, _)| n == "common.rs").unwrap();
 
     // enum declaration
@@ -486,7 +490,7 @@ fn field_is_renamed_when_camel_case_does_not_give_the_wire_name() {
             doc: None,
         }],
     };
-    let out: String = nifi_openapi_gen::emit_types(&spec)
+    let out: String = emit_dir(&spec, "types")
         .into_iter()
         .map(|(_, content)| content)
         .collect();

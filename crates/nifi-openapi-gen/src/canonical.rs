@@ -2,8 +2,8 @@
 //!
 //! Produced by merging every parsed `ApiSpec` in semver order. Each
 //! endpoint, type, field, and enum variant carries a `VersionSet`
-//! indicating which supported versions declare it. The dynamic emitter
-//! generates its code from this view.
+//! indicating which supported versions declare it. The client
+//! is generated from this view.
 
 use std::collections::{BTreeMap, BTreeSet};
 

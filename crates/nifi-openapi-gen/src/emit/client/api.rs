@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::emit::method::{self, ClientMethodCtx, EmitMode};
+use crate::emit::method::{self, MethodCtx};
 use crate::parser::TagGroup;
 
 use super::index::{IndexedEndpoint, VersionIndex};
@@ -71,13 +71,13 @@ fn emit_tag(
     );
     for indexed in endpoints {
         let endpoint = &indexed.endpoint;
-        let ctx = ClientMethodCtx {
+        let ctx = MethodCtx {
             endpoint: format!("{} {}", endpoint.method.as_str(), endpoint.path),
             gate: index.gate(index.since(&indexed.ranges)),
             ranges: (!indexed.ranges.is_always(&index.versions)).then_some(&indexed.ranges),
             query_param_ranges: &indexed.query_param_ranges,
         };
-        method::emit_method(endpoint, &EmitMode::Client(ctx), &mut out);
+        method::emit_method(endpoint, &ctx, &mut out);
     }
     out.push_str("}\n");
     out

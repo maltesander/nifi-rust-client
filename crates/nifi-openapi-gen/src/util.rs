@@ -63,11 +63,6 @@ pub(crate) fn wire_to_pascal(wire: &str) -> String {
         .collect()
 }
 
-/// Convert a version string like "2.8.0" to a Rust module name like "v2_8_0".
-pub fn version_to_mod_name(version: &str) -> String {
-    format!("v{}", version.replace('.', "_"))
-}
-
 /// Convert a version string like "2.8.0" to a Cargo feature name like "nifi-2-8-0".
 pub fn version_to_feature(version: &str) -> String {
     format!("nifi-{}", version.replace('.', "-"))
@@ -185,18 +180,6 @@ mod tests {
     #[test]
     fn wire_to_pascal_lowercase_input() {
         assert_eq!(wire_to_pascal("keep_existing"), "KeepExisting");
-    }
-
-    // --- version_to_mod_name ---
-
-    #[test]
-    fn version_to_mod_name_basic() {
-        assert_eq!(version_to_mod_name("2.8.0"), "v2_8_0");
-    }
-
-    #[test]
-    fn version_to_mod_name_single_digit() {
-        assert_eq!(version_to_mod_name("1.0.0"), "v1_0_0");
     }
 
     // --- version_to_feature ---

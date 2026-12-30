@@ -4,14 +4,13 @@ use crate::util::wire_to_pascal;
 
 /// Rust type that a generated method returns on success.
 ///
-/// `types_path` is the module of the DTOs, for example `crate::types`. `stream`
-/// selects the streaming variant, which only exists for binary responses. JSON
-/// with an inline schema has no named type and becomes `serde_json::Value`.
-pub(crate) fn response_return_type(ep: &Endpoint, types_path: &str, stream: bool) -> String {
+/// `stream` selects the streaming variant, which only exists for binary responses.
+/// JSON with an inline schema has no named type and becomes `serde_json::Value`.
+pub(crate) fn response_return_type(ep: &Endpoint, stream: bool) -> String {
     match &ep.response_kind {
         ResponseBodyKind::Json { .. } => {
             match ep.response_inner.as_ref().or(ep.response_type.as_ref()) {
-                Some(name) => format!("{types_path}::{name}"),
+                Some(name) => format!("crate::types::{name}"),
                 None => "serde_json::Value".into(),
             }
         }
@@ -36,27 +35,11 @@ pub(crate) fn extract_inline_enum_variants(ty: &FieldType) -> Option<Vec<String>
     }
 }
 
-/// Controls how `FieldType::Enum` is mapped to a Rust type name.
-#[derive(Clone, Copy)]
-pub(crate) enum InlineEnumMode<'a> {
-    /// Static mode: generate an inline enum type named `{struct_name}{PascalCase(field_name)}`.
-    Extract {
-        struct_name: &'a str,
-        field_name: &'a str,
-    },
-    /// Dynamic mode: map enums to `String`.
-    AsString,
-}
-
 /// Convert a [`FieldType`] to its Rust type string.
 ///
-/// The `struct_name` parameter is used for self-referential `Ref` types (emitted as `Box<T>`).
-/// The `mode` parameter controls how inline `Enum` variants are rendered.
-pub(crate) fn field_type_to_rust(
-    ty: &FieldType,
-    struct_name: &str,
-    mode: InlineEnumMode<'_>,
-) -> String {
+/// A struct that refers to itself needs a `Box`. An inline enum becomes a type of
+/// its own, named after the struct and the field.
+pub(crate) fn field_type_to_rust(ty: &FieldType, struct_name: &str, field_name: &str) -> String {
     match ty {
         FieldType::Str => "String".into(),
         // NiFi 2.9.0 and later send date-times as numbers although the spec says
@@ -67,10 +50,16 @@ pub(crate) fn field_type_to_rust(
         FieldType::I64 => "i64".into(),
         FieldType::F64 => "f64".into(),
         FieldType::Opt(inner) => {
-            format!("Option<{}>", field_type_to_rust(inner, struct_name, mode))
+            format!(
+                "Option<{}>",
+                field_type_to_rust(inner, struct_name, field_name)
+            )
         }
         FieldType::List(inner) => {
-            format!("Vec<{}>", field_type_to_rust(inner, struct_name, mode))
+            format!(
+                "Vec<{}>",
+                field_type_to_rust(inner, struct_name, field_name)
+            )
         }
         FieldType::Ref(name) => {
             if name == struct_name {
@@ -79,18 +68,10 @@ pub(crate) fn field_type_to_rust(
                 name.clone()
             }
         }
-        FieldType::Enum(_) => match mode {
-            InlineEnumMode::Extract {
-                struct_name,
-                field_name,
-            } => {
-                format!("{}{}", struct_name, wire_to_pascal(field_name))
-            }
-            InlineEnumMode::AsString => "String".into(),
-        },
+        FieldType::Enum(_) => format!("{struct_name}{}", wire_to_pascal(field_name)),
         FieldType::Map(value_ty) => format!(
             "std::collections::HashMap<String, {}>",
-            field_type_to_rust(value_ty, struct_name, mode)
+            field_type_to_rust(value_ty, struct_name, field_name)
         ),
     }
 }
@@ -114,100 +95,86 @@ mod tests {
 
     #[test]
     fn field_type_str() {
-        let result = field_type_to_rust(&FieldType::Str, "Foo", InlineEnumMode::AsString);
+        let result = field_type_to_rust(&FieldType::Str, "Foo", "bar");
         assert_eq!(result, "String");
     }
 
     #[test]
     fn field_type_date_time_str_emits_flexible_string() {
-        let result = field_type_to_rust(&FieldType::DateTimeStr, "Foo", InlineEnumMode::AsString);
+        let result = field_type_to_rust(&FieldType::DateTimeStr, "Foo", "bar");
         assert_eq!(result, "crate::compat::FlexibleString");
     }
 
     #[test]
     fn field_type_opt_date_time_str_wraps_flexible_string() {
         let ty = FieldType::Opt(Box::new(FieldType::DateTimeStr));
-        let result = field_type_to_rust(&ty, "Foo", InlineEnumMode::AsString);
+        let result = field_type_to_rust(&ty, "Foo", "bar");
         assert_eq!(result, "Option<crate::compat::FlexibleString>");
     }
 
     #[test]
     fn field_type_bool() {
-        let result = field_type_to_rust(&FieldType::Bool, "Foo", InlineEnumMode::AsString);
+        let result = field_type_to_rust(&FieldType::Bool, "Foo", "bar");
         assert_eq!(result, "bool");
     }
 
     #[test]
     fn field_type_i32() {
-        let result = field_type_to_rust(&FieldType::I32, "Foo", InlineEnumMode::AsString);
+        let result = field_type_to_rust(&FieldType::I32, "Foo", "bar");
         assert_eq!(result, "i32");
     }
 
     #[test]
     fn field_type_i64() {
-        let result = field_type_to_rust(&FieldType::I64, "Foo", InlineEnumMode::AsString);
+        let result = field_type_to_rust(&FieldType::I64, "Foo", "bar");
         assert_eq!(result, "i64");
     }
 
     #[test]
     fn field_type_f64() {
-        let result = field_type_to_rust(&FieldType::F64, "Foo", InlineEnumMode::AsString);
+        let result = field_type_to_rust(&FieldType::F64, "Foo", "bar");
         assert_eq!(result, "f64");
     }
 
     #[test]
     fn field_type_opt() {
         let ty = FieldType::Opt(Box::new(FieldType::Str));
-        let result = field_type_to_rust(&ty, "Foo", InlineEnumMode::AsString);
+        let result = field_type_to_rust(&ty, "Foo", "bar");
         assert_eq!(result, "Option<String>");
     }
 
     #[test]
     fn field_type_list() {
         let ty = FieldType::List(Box::new(FieldType::I32));
-        let result = field_type_to_rust(&ty, "Foo", InlineEnumMode::AsString);
+        let result = field_type_to_rust(&ty, "Foo", "bar");
         assert_eq!(result, "Vec<i32>");
     }
 
     #[test]
     fn field_type_ref_other() {
         let ty = FieldType::Ref("BarDto".into());
-        let result = field_type_to_rust(&ty, "Foo", InlineEnumMode::AsString);
+        let result = field_type_to_rust(&ty, "Foo", "bar");
         assert_eq!(result, "BarDto");
     }
 
     #[test]
     fn field_type_ref_self() {
         let ty = FieldType::Ref("Foo".into());
-        let result = field_type_to_rust(&ty, "Foo", InlineEnumMode::AsString);
+        let result = field_type_to_rust(&ty, "Foo", "bar");
         assert_eq!(result, "Box<Foo>");
     }
 
     #[test]
-    fn field_type_enum_as_string() {
+    fn field_type_enum() {
         let ty = FieldType::Enum(vec!["A".into(), "B".into()]);
-        let result = field_type_to_rust(&ty, "Foo", InlineEnumMode::AsString);
-        assert_eq!(result, "String");
-    }
-
-    #[test]
-    fn field_type_enum_extract() {
-        let ty = FieldType::Enum(vec!["A".into(), "B".into()]);
-        let result = field_type_to_rust(
-            &ty,
-            "Foo",
-            InlineEnumMode::Extract {
-                struct_name: "MyStruct",
-                field_name: "my_field",
-            },
-        );
+        let result = field_type_to_rust(&ty, "MyStruct", "my_field");
         assert_eq!(result, "MyStructMyField");
     }
 
     #[test]
     fn field_type_map() {
         let ty = FieldType::Map(Box::new(FieldType::Str));
-        let result = field_type_to_rust(&ty, "Foo", InlineEnumMode::AsString);
+        let result = field_type_to_rust(&ty, "Foo", "bar");
         assert_eq!(result, "std::collections::HashMap<String, String>");
     }
 

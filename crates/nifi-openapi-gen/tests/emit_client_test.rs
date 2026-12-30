@@ -457,3 +457,38 @@ fn version_is_documented_without_a_summary() {
     let files = emit(&[("2.6.0", base()), ("2.9.0", new)]);
     assert!(files["api/flow.rs"].contains("Since NiFi 2.9.0."));
 }
+
+#[test]
+fn path_params_are_matched_to_camel_case_and_hyphenated_placeholders() {
+    let spec = base()
+        .op("get", "/flow/latest/{componentId}", "getLatest", json!({}))
+        .op("get", "/flow/drops/{drop-request-id}", "getDrop", json!({}));
+    let files = emit(&[("2.6.0", spec)]);
+    let api = &files["api/flow.rs"];
+    for (name, param) in [
+        ("get_latest", "component_id"),
+        ("get_drop", "drop_request_id"),
+    ] {
+        let method = method(api, name);
+        assert!(method.contains(&format!("{param}: &str")), "{method}");
+        let encoded = format!("encode_path_segment({param})");
+        assert!(method.contains(&encoded), "{method}");
+    }
+}
+
+/// "2.10.0" sorts first as a string, so lexical order does not pass.
+#[test]
+fn docs_come_from_the_newest_version() {
+    let spec = |doc: &str| {
+        with_thing(json!({ "size": { "type": "string", "description": format!("Size {doc}.") } }))
+    };
+    let files = emit(&[
+        ("2.6.0", spec("old")),
+        ("2.9.0", spec("middle")),
+        ("2.10.0", spec("new")),
+    ]);
+    let types = &files["types/flow.rs"];
+    assert!(types.contains("/// Size new."), "{types}");
+    assert!(!types.contains("Size middle"), "{types}");
+    assert!(files["newest.rs"].contains("(2, 10)"));
+}

@@ -6,15 +6,11 @@
 //! dispatch behavior so a future refactor of `emit/method.rs` cannot
 //! silently change which HTTP helper a given endpoint is wired to.
 //!
-//! The existing `mod emit_fix_inline_json_tests` at the end of
-//! `emit/method.rs` pins the inline-JSON regression specifically. These
-//! tests complement that coverage across the rest of the matrix.
 
 use std::collections::BTreeMap;
 
-use nifi_openapi_gen::canonical::VersionSet;
 use nifi_openapi_gen::content_type::ResponseBodyKind;
-use nifi_openapi_gen::emit::method::{DynamicMethodCtx, EmitMode, emit_method};
+use nifi_openapi_gen::emit::method::{MethodCtx, emit_method};
 use nifi_openapi_gen::parser::{
     Endpoint, HeaderParam, HttpMethod, MultipartField, MultipartFieldType, PathParam, QueryParam,
     QueryParamType, RequestBodyKind,
@@ -67,29 +63,22 @@ fn fixture(
     }
 }
 
-fn emit_static(ep: &Endpoint) -> String {
-    let mut out = String::new();
-    emit_method(ep, &EmitMode::Static, &mut out);
-    out
-}
-
-fn emit_dynamic(ep: &Endpoint, endpoint_variant: &str) -> String {
-    let versions = VersionSet::with("2.8.0");
-    let query_param_versions: BTreeMap<String, VersionSet> = BTreeMap::new();
-    let ctx = DynamicMethodCtx {
-        endpoint_versions: &versions,
-        query_param_versions: &query_param_versions,
-        endpoint_variant: endpoint_variant.to_string(),
+fn emit(ep: &Endpoint) -> String {
+    let ctx = MethodCtx {
+        endpoint: format!("{} {}", ep.method.as_str(), ep.path),
+        gate: String::new(),
+        ranges: None,
+        query_param_ranges: &BTreeMap::new(),
     };
     let mut out = String::new();
-    emit_method(ep, &EmitMode::Dynamic(ctx), &mut out);
+    emit_method(ep, &ctx, &mut out);
     out
 }
 
-// ───────────────────── Static mode: GET permutations ─────────────────────
+// ───────────────────── GET permutations ─────────────────────
 
 #[test]
-fn static_get_no_body_json_uses_get_helper() {
+fn get_no_body_json_uses_get_helper() {
     let ep = fixture(
         HttpMethod::Get,
         "/foo",
@@ -99,7 +88,7 @@ fn static_get_no_body_json_uses_get_helper() {
             schema_ref: "FooEntity".to_string(),
         },
     );
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     assert!(
         out.contains("self.client.get("),
         "expected bare .get() call; got:\n{out}"
@@ -111,7 +100,7 @@ fn static_get_no_body_json_uses_get_helper() {
 }
 
 #[test]
-fn static_get_no_body_text_uses_get_text() {
+fn get_no_body_text_uses_get_text() {
     let ep = fixture(
         HttpMethod::Get,
         "/foo",
@@ -119,7 +108,7 @@ fn static_get_no_body_text_uses_get_text() {
         None,
         ResponseBodyKind::Text,
     );
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     assert!(
         out.contains("self.client.get_text("),
         "expected get_text dispatch; got:\n{out}"
@@ -131,7 +120,7 @@ fn static_get_no_body_text_uses_get_text() {
 }
 
 #[test]
-fn static_get_octet_stream_emits_buffered_and_streaming_variants() {
+fn get_octet_stream_emits_buffered_and_streaming_variants() {
     let ep = fixture(
         HttpMethod::Get,
         "/content",
@@ -139,7 +128,7 @@ fn static_get_octet_stream_emits_buffered_and_streaming_variants() {
         None,
         ResponseBodyKind::OctetStream,
     );
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     // Both variants must be present: buffered + streaming.
     assert!(
         out.contains("pub async fn download("),
@@ -163,10 +152,10 @@ fn static_get_octet_stream_emits_buffered_and_streaming_variants() {
     );
 }
 
-// ──────────────────── Static mode: POST permutations ────────────────────
+// ──────────────────── POST permutations ────────────────────
 
 #[test]
-fn static_post_no_body_with_response_uses_post_no_body() {
+fn post_no_body_with_response_uses_post_no_body() {
     let mut ep = fixture(
         HttpMethod::Post,
         "/foo",
@@ -177,7 +166,7 @@ fn static_post_no_body_with_response_uses_post_no_body() {
         },
     );
     ep.response_type = Some("FooEntity".to_string());
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     assert!(
         out.contains("self.client.post_no_body("),
         "expected post_no_body for no-body POST with response_type; got:\n{out}"
@@ -189,7 +178,7 @@ fn static_post_no_body_with_response_uses_post_no_body() {
 }
 
 #[test]
-fn static_post_no_body_empty_response_uses_post_void_no_body() {
+fn post_no_body_empty_response_uses_post_void_no_body() {
     let ep = fixture(
         HttpMethod::Post,
         "/foo",
@@ -197,7 +186,7 @@ fn static_post_no_body_empty_response_uses_post_void_no_body() {
         None,
         ResponseBodyKind::Empty,
     );
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     assert!(
         out.contains("self.client.post_void_no_body("),
         "expected post_void_no_body for no-body POST with empty response; got:\n{out}"
@@ -209,7 +198,7 @@ fn static_post_no_body_empty_response_uses_post_void_no_body() {
 }
 
 #[test]
-fn static_post_json_body_json_response_uses_post() {
+fn post_json_body_json_response_uses_post() {
     let mut ep = fixture(
         HttpMethod::Post,
         "/foo",
@@ -221,7 +210,7 @@ fn static_post_json_body_json_response_uses_post() {
     );
     ep.request_type = Some("FooEntity".to_string());
     ep.response_type = Some("FooEntity".to_string());
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     assert!(
         out.contains("self.client.post("),
         "expected .post() call; got:\n{out}"
@@ -233,7 +222,7 @@ fn static_post_json_body_json_response_uses_post() {
 }
 
 #[test]
-fn static_post_octet_stream_uses_post_octet_stream_with_bytes_conversion() {
+fn post_octet_stream_uses_post_octet_stream_with_bytes_conversion() {
     let mut ep = fixture(
         HttpMethod::Post,
         "/upload",
@@ -244,7 +233,7 @@ fn static_post_octet_stream_uses_post_octet_stream_with_bytes_conversion() {
         },
     );
     ep.response_type = Some("FooEntity".to_string());
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     assert!(
         out.contains("self.client.post_octet_stream("),
         "expected post_octet_stream dispatch; got:\n{out}"
@@ -261,7 +250,7 @@ fn static_post_octet_stream_uses_post_octet_stream_with_bytes_conversion() {
 }
 
 #[test]
-fn static_post_multipart_no_schema_fields_uses_post_multipart() {
+fn post_multipart_no_schema_fields_uses_post_multipart() {
     let mut ep = fixture(
         HttpMethod::Post,
         "/upload-file",
@@ -272,7 +261,7 @@ fn static_post_multipart_no_schema_fields_uses_post_multipart() {
         },
     );
     ep.response_type = Some("FooEntity".to_string());
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     assert!(
         out.contains("self.client.post_multipart("),
         "expected post_multipart dispatch (no schema fields); got:\n{out}"
@@ -288,7 +277,7 @@ fn static_post_multipart_no_schema_fields_uses_post_multipart() {
 }
 
 #[test]
-fn static_post_multipart_with_schema_fields_uses_post_multipart_with_fields() {
+fn post_multipart_with_schema_fields_uses_post_multipart_with_fields() {
     let mut ep = fixture(
         HttpMethod::Post,
         "/upload-file",
@@ -306,7 +295,7 @@ fn static_post_multipart_with_schema_fields_uses_post_multipart_with_fields() {
         required: true,
         doc: None,
     }];
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     assert!(
         out.contains("self.client.post_multipart_with_fields("),
         "expected post_multipart_with_fields; got:\n{out}"
@@ -325,10 +314,10 @@ fn static_post_multipart_with_schema_fields_uses_post_multipart_with_fields() {
     );
 }
 
-// ──────────────────── Static mode: PUT permutations ────────────────────
+// ──────────────────── PUT permutations ────────────────────
 
 #[test]
-fn static_put_json_body_uses_put_helper() {
+fn put_json_body_uses_put_helper() {
     let mut ep = fixture(
         HttpMethod::Put,
         "/foo/{id}",
@@ -340,7 +329,7 @@ fn static_put_json_body_uses_put_helper() {
     );
     ep.request_type = Some("FooEntity".to_string());
     ep.response_type = Some("FooEntity".to_string());
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     assert!(
         out.contains("self.client.put("),
         "expected .put() call; got:\n{out}"
@@ -356,7 +345,7 @@ fn static_put_json_body_uses_put_helper() {
 }
 
 #[test]
-fn static_put_no_body_empty_response_uses_put_void_no_body() {
+fn put_no_body_empty_response_uses_put_void_no_body() {
     let ep = fixture(
         HttpMethod::Put,
         "/foo/{id}/poke",
@@ -364,17 +353,17 @@ fn static_put_no_body_empty_response_uses_put_void_no_body() {
         None,
         ResponseBodyKind::Empty,
     );
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     assert!(
         out.contains("self.client.put_void_no_body("),
         "expected put_void_no_body; got:\n{out}"
     );
 }
 
-// ─────────────────── Static mode: DELETE permutations ───────────────────
+// ─────────────────── DELETE permutations ───────────────────
 
 #[test]
-fn static_delete_no_response_uses_delete_helper() {
+fn delete_no_response_uses_delete_helper() {
     let ep = fixture(
         HttpMethod::Delete,
         "/foo/{id}",
@@ -382,12 +371,12 @@ fn static_delete_no_response_uses_delete_helper() {
         None,
         ResponseBodyKind::Empty,
     );
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     assert!(
         out.contains("self.client.delete("),
         "expected .delete() call; got:\n{out}"
     );
-    // DELETE never emits a `body:` argument in static mode even if
+    // DELETE never emits a `body:` argument even if
     // body_kind is set.
     assert!(
         !out.contains(", body: "),
@@ -396,7 +385,7 @@ fn static_delete_no_response_uses_delete_helper() {
 }
 
 #[test]
-fn static_delete_returning_entity_uses_delete_returning() {
+fn delete_returning_entity_uses_delete_returning() {
     let mut ep = fixture(
         HttpMethod::Delete,
         "/foo/{id}",
@@ -407,17 +396,17 @@ fn static_delete_returning_entity_uses_delete_returning() {
         },
     );
     ep.response_type = Some("FooEntity".to_string());
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     assert!(
         out.contains("self.client.delete_returning("),
         "expected delete_returning for DELETE with response_type; got:\n{out}"
     );
 }
 
-// ──────────────── Static mode: form-encoded is skipped ────────────────
+// ──────────────── form-encoded is skipped ────────────────
 
 #[test]
-fn static_form_encoded_body_is_skipped() {
+fn form_encoded_body_is_skipped() {
     // /access/token is the single form-encoded endpoint; its
     // emitter-side output is empty, because the client has a
     // hand-written `login()` method instead.
@@ -428,86 +417,16 @@ fn static_form_encoded_body_is_skipped() {
         Some(RequestBodyKind::FormEncoded),
         ResponseBodyKind::Text,
     );
-    let out = emit_static(&ep);
+    let out = emit(&ep);
     assert!(
         out.is_empty(),
-        "form-encoded endpoints must not be emitted in static mode; got:\n{out}"
+        "form-encoded endpoints must not be emitted; got:\n{out}"
     );
 }
 
-// ─────────────────── Dynamic mode: core invariants ───────────────────
-
+/// A plain `get_text` would send GET and drop the body.
 #[test]
-fn dynamic_mode_emits_require_endpoint_gate() {
-    let ep = fixture(
-        HttpMethod::Get,
-        "/foo",
-        "get_foo",
-        None,
-        ResponseBodyKind::Json {
-            schema_ref: "FooEntity".to_string(),
-        },
-    );
-    let out = emit_dynamic(&ep, "GetFoo");
-    assert!(
-        out.contains("self.client.require_endpoint(Endpoint::GetFoo).await?;"),
-        "dynamic mode must gate on require_endpoint; got:\n{out}"
-    );
-    assert!(
-        out.contains("self.client.inner().get("),
-        "dynamic GET JSON should call inner().get(); got:\n{out}"
-    );
-}
-
-#[test]
-fn dynamic_mode_get_octet_stream_streaming_returns_bytes_stream() {
-    let ep = fixture(
-        HttpMethod::Get,
-        "/content",
-        "download",
-        None,
-        ResponseBodyKind::OctetStream,
-    );
-    let out = emit_dynamic(&ep, "Download");
-    assert!(
-        out.contains("pub async fn download_stream("),
-        "streaming variant missing; got:\n{out}"
-    );
-    assert!(
-        out.contains("self.client.inner().get_bytes_stream("),
-        "streaming variant should dispatch to get_bytes_stream; got:\n{out}"
-    );
-    assert!(
-        out.contains("crate::BytesStream"),
-        "streaming return type missing; got:\n{out}"
-    );
-}
-
-#[test]
-fn dynamic_mode_post_void_with_json_body_uses_post_void() {
-    let mut ep = fixture(
-        HttpMethod::Post,
-        "/foo",
-        "update_foo",
-        Some(RequestBodyKind::Json),
-        ResponseBodyKind::Empty,
-    );
-    ep.request_type = Some("FooEntity".to_string());
-    let out = emit_dynamic(&ep, "UpdateFoo");
-    assert!(
-        out.contains("self.client.inner().post_void("),
-        "dynamic POST JSON with empty response should dispatch to post_void; got:\n{out}"
-    );
-    assert!(
-        out.contains("body: &crate::dynamic::types::FooEntity"),
-        "dynamic JSON body uses crate::dynamic::types::; got:\n{out}"
-    );
-}
-
-/// Static and dynamic mode must pick the same HTTP helper for POST endpoints
-/// that return text. A plain `get_text` would send GET and drop the body.
-#[test]
-fn post_returning_text_uses_a_post_helper_in_both_modes() {
+fn post_returning_text_uses_a_post_helper() {
     for (body, helper) in [
         (RequestBodyKind::Json, "post_returning_text("),
         (
@@ -524,10 +443,9 @@ fn post_returning_text_uses_a_post_helper_in_both_modes() {
         );
         ep.request_type = (body == RequestBodyKind::Json).then(|| "FooEntity".to_string());
 
-        for out in [emit_static(&ep), emit_dynamic(&ep, "SendFoo")] {
-            assert!(out.contains(helper), "expected {helper}; got:\n{out}");
-            assert!(!out.contains("get_text"), "must not send GET; got:\n{out}");
-        }
+        let out = emit(&ep);
+        assert!(out.contains(helper), "expected {helper}; got:\n{out}");
+        assert!(!out.contains("get_text"), "must not send GET; got:\n{out}");
     }
 }
 
@@ -549,28 +467,17 @@ fn json_response() -> ResponseBodyKind {
     }
 }
 
-/// Emit in both modes, or return the panic message of the first mode that
-/// refuses the shape. Asserts that both modes agree on refusing it.
-fn emit_both(ep: &Endpoint) -> Result<[String; 2], String> {
-    let run = |emit: &dyn Fn() -> String| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(emit)).map_err(|e| {
-            e.downcast_ref::<String>()
-                .expect("panic message is a String")
-                .clone()
-        })
-    };
-    let stat = run(&|| emit_static(ep));
-    let dynamic = run(&|| emit_dynamic(ep, "Foo"));
-    assert_eq!(
-        stat.is_ok(),
-        dynamic.is_ok(),
-        "modes disagree: {stat:?} / {dynamic:?}"
-    );
-    Ok([stat?, dynamic?])
+/// Emit, or return the panic message if the shape is refused.
+fn try_emit(ep: &Endpoint) -> Result<String, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| emit(ep))).map_err(|e| {
+        e.downcast_ref::<String>()
+            .expect("panic message is a String")
+            .clone()
+    })
 }
 
 #[test]
-fn both_modes_call_the_same_helper_with_query_and_body() {
+fn helper_gets_query_and_body() {
     use HttpMethod::{Delete, Post, Put};
     use RequestBodyKind::{Json, Multipart};
     let json = json_response;
@@ -597,27 +504,25 @@ fn both_modes_call_the_same_helper_with_query_and_body() {
     for (method, body, response, helper, args) in cases {
         let mut ep = with_query(fixture(method, "/foo", "do_foo", body, response));
         ep.request_type = body.map(|_| "FooEntity".to_string());
-        for out in emit_both(&ep).expect("supported shape") {
-            assert!(
-                out.contains(&format!(".{helper}")) && out.contains(&format!("{args}).await")),
-                "expected {helper}..{args}); got:\n{out}"
-            );
-        }
+        let out = emit(&ep);
+        assert!(
+            out.contains(&format!(".{helper}")) && out.contains(&format!("{args}).await")),
+            "expected {helper}..{args}); got:\n{out}"
+        );
     }
 
     let ep = fixture(Post, "/foo", "upload", Some(Multipart), empty());
-    for out in emit_both(&ep).expect("supported shape") {
-        assert!(
-            out.contains(".post_void_multipart(") && out.contains("filename, data.into()).await"),
-            "multipart upload must send its data; got:\n{out}"
-        );
-    }
+    let out = emit(&ep);
+    assert!(
+        out.contains(".post_void_multipart(") && out.contains("filename, data.into()).await"),
+        "multipart upload must send its data; got:\n{out}"
+    );
 }
 
 /// A shape without a matching client helper must fail generation. Emitting a
 /// near match would silently drop the query or the body.
 #[test]
-fn both_modes_refuse_shapes_without_a_client_helper() {
+fn refuses_shapes_without_a_client_helper() {
     use HttpMethod::{Get, Post, Put};
     use RequestBodyKind::{Json, Multipart, OctetStream};
     let json = json_response;
@@ -652,7 +557,7 @@ fn both_modes_refuse_shapes_without_a_client_helper() {
                 .map(|(m, b, r)| fixture(m, "/foo", "do_foo", b, r)),
         );
     for ep in endpoints {
-        match emit_both(&ep) {
+        match try_emit(&ep) {
             Err(message) => assert!(
                 message.contains("/foo") && message.contains("client.rs"),
                 "message must name the endpoint and the fix: {message}"
@@ -663,7 +568,7 @@ fn both_modes_refuse_shapes_without_a_client_helper() {
                 ep.body_kind,
                 ep.response_kind,
                 !ep.query_params.is_empty(),
-                out[0]
+                out
             ),
         }
     }
@@ -680,13 +585,12 @@ fn inline_json_body_and_response_use_serde_json_value() {
             schema_ref: "serde_json::Value".to_string(),
         },
     );
-    for out in emit_both(&ep).expect("supported shape") {
-        assert!(
-            out.contains("body: &serde_json::Value) -> Result<serde_json::Value, NifiError>"),
-            "got:\n{out}"
-        );
-        assert!(out.contains(".post("), "got:\n{out}");
-    }
+    let out = emit(&ep);
+    assert!(
+        out.contains("body: &serde_json::Value) -> Result<serde_json::Value, NifiError>"),
+        "got:\n{out}"
+    );
+    assert!(out.contains(".post("), "got:\n{out}");
 }
 
 #[test]
@@ -698,8 +602,7 @@ fn header_params_named_like_keywords_are_escaped() {
         required: true,
         doc: None,
     }];
-    for out in emit_both(&ep).expect("supported shape") {
-        assert!(out.contains("r#type: &str"), "got:\n{out}");
-        assert!(out.contains("(\"Type\", r#type)"), "got:\n{out}");
-    }
+    let out = emit(&ep);
+    assert!(out.contains("r#type: &str"), "got:\n{out}");
+    assert!(out.contains("(\"Type\", r#type)"), "got:\n{out}");
 }

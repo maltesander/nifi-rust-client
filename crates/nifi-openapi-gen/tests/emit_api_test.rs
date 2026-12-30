@@ -1,4 +1,6 @@
-use nifi_openapi_gen::emit::emit_api;
+mod common;
+
+use common::emit_dir;
 use nifi_openapi_gen::parser::{
     ApiSpec, Endpoint, HttpMethod, PathParam, QueryParam, QueryParamType, RequestBodyKind, TagGroup,
 };
@@ -98,7 +100,7 @@ fn flow_spec() -> ApiSpec {
 
 /// Join all generated file contents for assertion helpers.
 fn all_output(spec: &ApiSpec) -> String {
-    emit_api(spec)
+    emit_dir(spec, "api")
         .into_iter()
         .map(|(_, content)| content)
         .collect::<Vec<_>>()
@@ -154,7 +156,7 @@ fn emit_post_with_body() {
 
 #[test]
 fn emit_per_tag_files() {
-    let files = emit_api(&flow_spec());
+    let files = emit_dir(&flow_spec(), "api");
     let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
     assert!(names.contains(&"mod.rs"), "missing mod.rs: {names:?}");
     assert!(names.contains(&"flow.rs"), "missing flow.rs: {names:?}");
@@ -789,7 +791,6 @@ fn no_permissions_section_when_security_absent() {
 #[test]
 fn emits_stream_variant_for_octet_stream_response() {
     use nifi_openapi_gen::content_type::ResponseBodyKind;
-    use nifi_openapi_gen::emit::emit_api;
     use nifi_openapi_gen::parser::*;
 
     let ep = Endpoint {
@@ -830,7 +831,7 @@ fn emits_stream_variant_for_octet_stream_response() {
         tags: vec![tag],
         all_types: vec![],
     };
-    let files = emit_api(&spec);
+    let files = emit_dir(&spec, "api");
     let x_rs = files
         .iter()
         .find(|(n, _)| n == "x.rs")
@@ -878,7 +879,6 @@ fn emits_stream_variant_for_octet_stream_response() {
 #[test]
 fn emits_stream_variant_for_wildcard_with_query() {
     use nifi_openapi_gen::content_type::ResponseBodyKind;
-    use nifi_openapi_gen::emit::emit_api;
     use nifi_openapi_gen::parser::*;
 
     // Endpoint with `*/*` response and one query parameter. It must
@@ -928,7 +928,7 @@ fn emits_stream_variant_for_wildcard_with_query() {
         tags: vec![tag],
         all_types: vec![],
     };
-    let files = emit_api(&spec);
+    let files = emit_dir(&spec, "api");
     let y_rs = files
         .iter()
         .find(|(n, _)| n == "y.rs")

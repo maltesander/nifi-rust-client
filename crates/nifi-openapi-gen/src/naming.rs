@@ -132,7 +132,7 @@ type DriftEntry = (String, String, String);
 
 /// Panic if the same `(tag, method, path)` triple resolves to different
 /// `fn_name`s in different versions. Strict across the entire supported
-/// version set, because dynamic mode has one method per endpoint.
+/// version set, because the client has one method per endpoint.
 pub fn check_drift(all_parsed: &[(String, ApiSpec)]) {
     // Map (tag, method, path) -> Vec<(version, fn_name, raw_op_id)>
     let mut seen: HashMap<DriftKey, Vec<DriftEntry>> = HashMap::new();
@@ -187,7 +187,7 @@ fn drift_message(tag: &str, method: &str, path: &str, versions: &[DriftEntry]) -
     let (latest_version, latest_name, latest_op_id) =
         versions.last().expect("at least one version");
     out.push_str(&format!(
-        "\nDynamic mode requires one canonical name per endpoint. Either:\n\
+        "\nThe client has one method per endpoint. Either:\n\
          \x20 1. Pin the older name by overriding {latest_version}'s operationId:\n\
          \x20      ((\"{latest_version}\", \"{latest_op_id}\"), \"<older_fn_name>\"),\n\
          \x20 2. Accept the rename: update the golden at \

@@ -1,11 +1,11 @@
-//! Helpers shared by the static (`emit::types`) and dynamic
-//! (`emit::dynamic::types`) type emitters.
+//! Which file a type belongs to, and the parts of the type emitter that do not
+//! depend on versions.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::emit::common::emit_doc_comment;
 use crate::parser::{ApiSpec, Field, TagGroup};
-use crate::util::{escape_keyword, wire_to_pascal};
+use crate::util::escape_keyword;
 
 /// Names of the types that a tag's endpoints refer to directly: request and
 /// response types and the enums of query params.
@@ -161,49 +161,4 @@ pub(crate) fn emit_entity(
          }}\n\n",
         escape_keyword(field)
     ));
-}
-
-/// Enum variants with a serde rename to the wire value.
-pub(crate) fn emit_serde_variants<'a>(
-    out: &mut String,
-    variants: impl IntoIterator<Item = &'a String>,
-) {
-    for wire in variants {
-        out.push_str(&format!(
-            "    #[serde(rename = \"{wire}\")]\n    {},\n",
-            wire_to_pascal(wire)
-        ));
-    }
-}
-
-/// An `as_str` method that returns the wire value of an enum variant.
-pub(crate) fn emit_as_str<'a>(out: &mut String, variants: impl IntoIterator<Item = &'a String>) {
-    out.push_str("    /// Wire value of this variant.\n");
-    out.push_str("    pub fn as_str(&self) -> &'static str {\n");
-    emit_wire_value_match(out, variants);
-    out.push_str("    }\n");
-}
-
-/// A `Display` impl that writes the wire value of an enum variant.
-pub(crate) fn emit_display<'a>(
-    out: &mut String,
-    name: &str,
-    variants: impl IntoIterator<Item = &'a String>,
-) {
-    out.push_str(&format!("impl std::fmt::Display for {name} {{\n"));
-    out.push_str("    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n");
-    out.push_str("        f.write_str(");
-    emit_wire_value_match(out, variants);
-    out.push_str(")\n    }\n}\n\n");
-}
-
-fn emit_wire_value_match<'a>(out: &mut String, variants: impl IntoIterator<Item = &'a String>) {
-    out.push_str("        match self {\n");
-    for wire in variants {
-        out.push_str(&format!(
-            "            Self::{} => \"{wire}\",\n",
-            wire_to_pascal(wire)
-        ));
-    }
-    out.push_str("        }\n");
 }

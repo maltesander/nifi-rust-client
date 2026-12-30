@@ -466,8 +466,8 @@ fn check_endpoints(
             });
         }
         let (from, to) = (
-            response_return_type(latest, "types", false),
-            response_return_type(new, "types", false),
+            response_return_type(latest, false),
+            response_return_type(new, false),
         );
         if from != to {
             out.push(NonAdditiveChange::ResponseTypeChanged {

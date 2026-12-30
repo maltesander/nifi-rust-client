@@ -1,10 +1,7 @@
-//! Emits the methods of the generated resource structs, for both static and
-//! dynamic mode. The modes differ only in the DTO module, the way they reach
-//! `NifiClient`, and the version checks that dynamic mode adds.
+//! Emits the methods of the generated resource structs.
 
 use std::collections::BTreeMap;
 
-use crate::canonical::VersionSet;
 use crate::emit::common::response_return_type;
 use crate::parser::{
     Endpoint, HttpMethod, MultipartField, MultipartFieldType, PathParam, QueryParam, QueryParamType,
@@ -66,18 +63,8 @@ fn multipart_fields_preamble(fields: &[MultipartField], indent: &str) -> String 
     s
 }
 
-/// What dynamic mode needs to emit the version checks of an endpoint.
-pub struct DynamicMethodCtx<'a> {
-    /// Versions that have the endpoint.
-    pub endpoint_versions: &'a VersionSet,
-    /// Versions that have each query param, by wire name.
-    pub query_param_versions: &'a BTreeMap<String, VersionSet>,
-    /// Name of the variant in the generated `Endpoint` enum.
-    pub endpoint_variant: String,
-}
-
-/// What the unified client needs to emit the version checks of an endpoint.
-pub struct ClientMethodCtx<'a> {
+/// What the version checks of an endpoint need.
+pub struct MethodCtx<'a> {
     /// `"METHOD /path"`, for error messages.
     pub endpoint: String,
     /// `#[cfg]` line of the method, or an empty string.
@@ -86,28 +73,6 @@ pub struct ClientMethodCtx<'a> {
     pub ranges: Option<&'a VersionRanges>,
     /// Versions of the query params that not every version of the endpoint has.
     pub query_param_ranges: &'a BTreeMap<String, VersionRanges>,
-}
-
-/// Which client the emitted method belongs to.
-pub enum EmitMode<'a> {
-    /// The client of one NiFi version. `emit_api_with_prefix` rewrites
-    /// `crate::types` to the types of that version afterwards.
-    Static,
-    /// `DynamicClient`, which covers all versions.
-    Dynamic(DynamicMethodCtx<'a>),
-    /// The one client for all versions.
-    #[doc(hidden)]
-    Client(ClientMethodCtx<'a>),
-}
-
-impl EmitMode<'_> {
-    /// Module path of the DTOs the emitted code refers to.
-    fn types_path(&self) -> &'static str {
-        match self {
-            EmitMode::Static | EmitMode::Client(_) => "crate::types",
-            EmitMode::Dynamic(_) => "crate::dynamic::types",
-        }
-    }
 }
 
 /// Whether this endpoint should also be emitted in a streaming variant.
@@ -125,22 +90,20 @@ pub fn endpoint_has_stream_variant(ep: &Endpoint) -> bool {
 /// The caller is responsible for emitting the enclosing `impl`
 /// block and the struct declaration; this function only appends
 /// the method itself (doc comment + signature + body).
-pub fn emit_method(ep: &Endpoint, mode: &EmitMode<'_>, out: &mut String) {
-    emit_method_variant(ep, mode, false, out);
+pub fn emit_method(ep: &Endpoint, ctx: &MethodCtx<'_>, out: &mut String) {
+    emit_method_variant(ep, ctx, false, out);
     if endpoint_has_stream_variant(ep) {
-        emit_method_variant(ep, mode, true, out);
+        emit_method_variant(ep, ctx, true, out);
     }
 }
 
-fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &mut String) {
+fn emit_method_variant(ep: &Endpoint, ctx: &MethodCtx<'_>, stream: bool, out: &mut String) {
     // Form-encoded endpoints are written by hand, for example NifiClient::login.
     if ep.body_kind == Some(crate::parser::RequestBodyKind::FormEncoded) {
         return;
     }
 
-    if let EmitMode::Client(ctx) = mode {
-        out.push_str(&ctx.gate);
-    }
+    out.push_str(&ctx.gate);
     if let Some(doc) = &ep.doc {
         if stream {
             out.push_str("    /// Streaming variant: yields body chunks as they arrive instead of buffering the whole response.\n    ///\n");
@@ -161,7 +124,7 @@ fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &m
         emit_error_and_permission_docs(out, ep);
     }
 
-    let return_ty = response_return_type(ep, mode.types_path(), stream);
+    let return_ty = response_return_type(ep, stream);
 
     let path_param_args: String = ep
         .path_params
@@ -170,26 +133,23 @@ fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &m
         .collect();
 
     use crate::parser::RequestBodyKind;
-    // No DELETE helper sends a body. Dynamic mode still takes the argument
-    // because removing it would change published method signatures.
-    let body_arg = match (&ep.body_kind, mode) {
-        (_, EmitMode::Static | EmitMode::Client(_)) if ep.method == HttpMethod::Delete => {
-            String::new()
-        }
-        (Some(RequestBodyKind::Json), _) => match &ep.request_type {
-            Some(ty) => format!(", body: &{}::{ty}", mode.types_path()),
+    let body_arg = match &ep.body_kind {
+        // No DELETE helper sends a body.
+        _ if ep.method == HttpMethod::Delete => String::new(),
+        Some(RequestBodyKind::Json) => match &ep.request_type {
+            Some(ty) => format!(", body: &crate::types::{ty}"),
             None => ", body: &serde_json::Value".to_string(),
         },
-        (Some(RequestBodyKind::OctetStream), _) => ", data: Vec<u8>".to_string(),
-        (Some(RequestBodyKind::Multipart), _) => multipart_body_signature(&ep.multipart_fields),
-        (Some(RequestBodyKind::Wildcard | RequestBodyKind::FormEncoded) | None, _) => String::new(),
+        Some(RequestBodyKind::OctetStream) => ", data: Vec<u8>".to_string(),
+        Some(RequestBodyKind::Multipart) => multipart_body_signature(&ep.multipart_fields),
+        Some(RequestBodyKind::Wildcard | RequestBodyKind::FormEncoded) | None => String::new(),
     };
 
     let query_param_args: String = ep
         .query_params
         .iter()
         .map(|qp| {
-            let rust_type = query_param_rust_type(qp, mode.types_path());
+            let rust_type = query_param_rust_type(qp);
             if qp.required {
                 format!(", {}: {rust_type}", escape_keyword(&qp.rust_name))
             } else {
@@ -216,7 +176,7 @@ fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &m
     out.push_str(&format!(
         "    pub async fn {fn_name}{suffix}(&self{path_param_args}{query_param_args}{header_param_args}{body_arg}) -> Result<{return_ty}, NifiError> {{\n",
     ));
-    emit_method_body(out, ep, mode, stream);
+    emit_method_body(out, ep, ctx, stream);
     out.push_str("    }\n\n");
 }
 
@@ -326,7 +286,7 @@ fn path_expr(ep: &Endpoint) -> String {
     }
 }
 
-fn query_param_rust_type(qp: &QueryParam, types_path: &str) -> String {
+fn query_param_rust_type(qp: &QueryParam) -> String {
     match &qp.ty {
         QueryParamType::Str => "&str".to_string(),
         QueryParamType::Bool => "bool".to_string(),
@@ -338,7 +298,7 @@ fn query_param_rust_type(qp: &QueryParam, types_path: &str) -> String {
                 .enum_type_name
                 .as_deref()
                 .expect("enum param must have type name");
-            format!("{types_path}::{type_name}")
+            format!("crate::types::{type_name}")
         }
     }
 }
@@ -397,16 +357,8 @@ fn path_encode_fn(pp: &PathParam) -> &'static str {
 
 /// Emit the statements of the method. They must not log the request, because
 /// `NifiClient::build_request` already does.
-fn emit_method_body(out: &mut String, ep: &Endpoint, mode: &EmitMode<'_>, stream: bool) {
-    if let EmitMode::Dynamic(ctx) = mode {
-        out.push_str(&format!(
-            "        self.client.require_endpoint(Endpoint::{}).await?;\n",
-            ctx.endpoint_variant,
-        ));
-    }
-    if let EmitMode::Client(ctx) = mode
-        && let Some(ranges) = ctx.ranges
-    {
+fn emit_method_body(out: &mut String, ep: &Endpoint, ctx: &MethodCtx<'_>, stream: bool) {
+    if let Some(ranges) = ctx.ranges {
         out.push_str(&format!(
             "        self.client.require_endpoint(\"{}\", {}).await?;\n",
             ctx.endpoint,
@@ -419,7 +371,7 @@ fn emit_method_body(out: &mut String, ep: &Endpoint, mode: &EmitMode<'_>, stream
         for qp in &ep.query_params {
             let rust_name = escape_keyword(&qp.rust_name);
             let name = &qp.name;
-            let guard = query_param_guard(qp, mode);
+            let guard = query_param_guard(qp, ctx);
             if qp.required {
                 out.push_str(&format!(
                     "{guard}        query.push((\"{name}\", {rust_name}.to_string()));\n"
@@ -435,54 +387,22 @@ fn emit_method_body(out: &mut String, ep: &Endpoint, mode: &EmitMode<'_>, stream
     let (headers_prelude, header_arg) = emit_headers_setup(ep, "        ");
     out.push_str(&headers_prelude);
     out.push_str(&multipart_fields_preamble(&ep.multipart_fields, "        "));
-    emit_call(out, ep, mode, &header_arg, stream);
+    emit_call(out, ep, &header_arg, stream);
 }
 
-/// Statements that return `UnsupportedQueryParam` if the detected version does not
-/// have the param. Empty if every version of the endpoint has it.
-fn query_param_guard(qp: &QueryParam, mode: &EmitMode<'_>) -> String {
-    let ctx = match mode {
-        EmitMode::Static => return String::new(),
-        EmitMode::Client(ctx) => {
-            return ctx
-                .query_param_ranges
-                .get(&qp.name)
-                .map_or(String::new(), |ranges| {
-                    format!(
-                        "self.client.require_query_param(\"{}\", \"{}\", {}).await?;\n",
-                        ctx.endpoint,
-                        qp.name,
-                        ranges_expr(ranges),
-                    )
-                });
-        }
-        EmitMode::Dynamic(ctx) => ctx,
-    };
-    let Some(versions) = ctx
-        .query_param_versions
+/// The check of a query param that not every version of the endpoint has, or an
+/// empty string.
+fn query_param_guard(qp: &QueryParam, ctx: &MethodCtx<'_>) -> String {
+    ctx.query_param_ranges
         .get(&qp.name)
-        .filter(|versions| *versions != ctx.endpoint_versions)
-    else {
-        return String::new();
-    };
-    let variant = &ctx.endpoint_variant;
-    let param = &qp.name;
-    let supported: Vec<String> = versions
-        .iter()
-        .map(|v| format!("\"{v}\".to_string()"))
-        .collect();
-    format!(
-        "let __detected = self.client.detected_version_str();
-         if !crate::dynamic::availability::query_param_supported(Endpoint::{variant}, \"{param}\", &__detected) {{
-             return Err(NifiError::UnsupportedQueryParam {{
-                 endpoint: Endpoint::{variant}.as_str(),
-                 param: \"{param}\",
-                 detected_version: __detected,
-                 supported_in: vec![{}],
-             }});
-         }}\n",
-        supported.join(", "),
-    )
+        .map_or(String::new(), |ranges| {
+            format!(
+                "self.client.require_query_param(\"{}\", \"{}\", {}).await?;\n",
+                ctx.endpoint,
+                qp.name,
+                ranges_expr(ranges),
+            )
+        })
 }
 
 /// The ranges as an expression of type `&[VersionRange]`.
@@ -514,8 +434,7 @@ struct HelperCall {
     body_args: &'static str,
 }
 
-/// Pick the `NifiClient` helper for an endpoint. Both modes use this table, so
-/// they always send the same HTTP method, body and query.
+/// Pick the `NifiClient` helper for an endpoint.
 ///
 /// Panics when no helper fits. Falling back to a similar helper would silently
 /// drop the query or the body.
@@ -629,26 +548,21 @@ fn select_helper(ep: &Endpoint, stream: bool) -> HelperCall {
 
 /// Emit the helper call that ends the method, unwrapping the JSON envelope
 /// (for example `{ "about": { .. } }`) when the response has one.
-fn emit_call(out: &mut String, ep: &Endpoint, mode: &EmitMode<'_>, header_arg: &str, stream: bool) {
+fn emit_call(out: &mut String, ep: &Endpoint, header_arg: &str, stream: bool) {
     let HelperCall { name, body_args } = select_helper(ep, stream);
-    let client = match mode {
-        EmitMode::Static | EmitMode::Client(_) => "self.client",
-        EmitMode::Dynamic(_) => "self.client.inner()",
-    };
     let query_arg = if ep.query_params.is_empty() {
         ""
     } else {
         ", &query"
     };
     let path_expr = path_expr(ep);
-    let call = format!("{client}.{name}({path_expr}, {header_arg}{body_args}{query_arg}).await");
+    let call = format!("self.client.{name}({path_expr}, {header_arg}{body_args}{query_arg}).await");
 
     match (&ep.response_inner, &ep.response_field) {
         (Some(inner), Some(field)) => {
-            let types = mode.types_path();
             let entity = ep.response_type.as_deref().unwrap_or(inner);
             out.push_str(&format!(
-                "        let wrapper: {types}::{entity} = {call}?;\n        Ok(wrapper.{field}.unwrap_or_default())\n"
+                "        let wrapper: crate::types::{entity} = {call}?;\n        Ok(wrapper.{field}.unwrap_or_default())\n"
             ));
         }
         _ => out.push_str(&format!("        {call}\n")),
@@ -660,6 +574,18 @@ mod tests {
     use super::*;
     use crate::content_type::ResponseBodyKind;
     use crate::parser::{Endpoint, HttpMethod, PathParam};
+
+    fn emit(ep: &Endpoint) -> String {
+        let ctx = MethodCtx {
+            endpoint: format!("{} {}", ep.method.as_str(), ep.path),
+            gate: String::new(),
+            ranges: None,
+            query_param_ranges: &BTreeMap::new(),
+        };
+        let mut out = String::new();
+        emit_method(ep, &ctx, &mut out);
+        out
+    }
 
     fn inline_json_endpoint() -> Endpoint {
         Endpoint {
@@ -695,7 +621,7 @@ mod tests {
     #[test]
     fn response_type_for_inline_json_is_value() {
         let ep = inline_json_endpoint();
-        let rt = response_return_type(&ep, "crate::dynamic::types", false);
+        let rt = response_return_type(&ep, false);
         assert_eq!(rt, "serde_json::Value");
     }
 
@@ -703,14 +629,8 @@ mod tests {
     fn response_type_for_stream_only_applies_to_bytes() {
         let mut ep = inline_json_endpoint();
         ep.response_kind = ResponseBodyKind::OctetStream;
-        assert_eq!(
-            response_return_type(&ep, "crate::dynamic::types", true),
-            "crate::BytesStream"
-        );
-        assert_eq!(
-            response_return_type(&ep, "crate::dynamic::types", false),
-            "Vec<u8>"
-        );
+        assert_eq!(response_return_type(&ep, true), "crate::BytesStream");
+        assert_eq!(response_return_type(&ep, false), "Vec<u8>");
     }
 
     #[test]
@@ -731,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn static_emitter_encodes_path_params() {
+    fn encodes_path_params() {
         let ep = Endpoint {
             fn_name: "get_processor".to_string(),
             path: "/processors/{id}".to_string(),
@@ -743,47 +663,14 @@ mod tests {
             }],
             ..inline_json_endpoint()
         };
-        let mut out = String::new();
-        emit_method(&ep, &EmitMode::Static, &mut out);
+        let out = emit(&ep);
         assert!(
             out.contains("crate::url::encode_path_segment(id)"),
-            "static emitter must wrap path params in encode_path_segment; got:\n{out}"
+            "the emitter must wrap path params in encode_path_segment; got:\n{out}"
         );
         assert!(
             !out.contains("/processors/{id}\")"),
-            "static emitter must not emit raw {{id}} into the format string; got:\n{out}"
-        );
-    }
-
-    #[test]
-    fn dynamic_emitter_encodes_path_params() {
-        let ep = Endpoint {
-            fn_name: "get_processor".to_string(),
-            path: "/processors/{id}".to_string(),
-            method: HttpMethod::Get,
-            path_params: vec![PathParam {
-                name: "id".to_string(),
-                doc: None,
-                multi_segment: false,
-            }],
-            ..inline_json_endpoint()
-        };
-        let endpoint_versions = crate::canonical::VersionSet::new();
-        let query_param_versions = std::collections::BTreeMap::new();
-        let ctx = DynamicMethodCtx {
-            endpoint_versions: &endpoint_versions,
-            query_param_versions: &query_param_versions,
-            endpoint_variant: "GetProcessor".to_string(),
-        };
-        let mut out = String::new();
-        emit_method(&ep, &EmitMode::Dynamic(ctx), &mut out);
-        assert!(
-            out.contains("crate::url::encode_path_segment(id)"),
-            "dynamic emitter must wrap path params in encode_path_segment; got:\n{out}"
-        );
-        assert!(
-            !out.contains("/processors/{id}\""),
-            "dynamic emitter must not emit raw {{id}} into the path; got:\n{out}"
+            "the emitter must not emit raw {{id}} into the format string; got:\n{out}"
         );
     }
 
@@ -809,9 +696,8 @@ mod tests {
     }
 
     #[test]
-    fn static_emitter_uses_multi_segment_for_pattern_params() {
-        let mut out = String::new();
-        emit_method(&multi_segment_endpoint(), &EmitMode::Static, &mut out);
+    fn uses_multi_segment_for_pattern_params() {
+        let out = emit(&multi_segment_endpoint());
         // Single-segment param keeps the slash-encoding helper.
         assert!(
             out.contains("crate::url::encode_path_segment(action)"),
@@ -825,47 +711,18 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_emitter_uses_multi_segment_for_pattern_params() {
-        let endpoint_versions = crate::canonical::VersionSet::new();
-        let query_param_versions = std::collections::BTreeMap::new();
-        let ctx = DynamicMethodCtx {
-            endpoint_versions: &endpoint_versions,
-            query_param_versions: &query_param_versions,
-            endpoint_variant: "GetAccessPolicyForResource".to_string(),
-        };
-        let mut out = String::new();
-        emit_method(&multi_segment_endpoint(), &EmitMode::Dynamic(ctx), &mut out);
-        assert!(
-            out.contains("crate::url::encode_path_segment(action)"),
-            "action must use encode_path_segment; got:\n{out}"
-        );
-        assert!(
-            out.contains("crate::url::encode_path_multi_segment(resource)"),
-            "resource must use encode_path_multi_segment; got:\n{out}"
-        );
-    }
-
-    #[test]
-    fn dynamic_emitter_does_not_emit_tracing_debug() {
+    fn does_not_emit_tracing_debug() {
         let ep = inline_json_endpoint();
-        let endpoint_versions = crate::canonical::VersionSet::new();
-        let query_param_versions = std::collections::BTreeMap::new();
-        let ctx = DynamicMethodCtx {
-            endpoint_versions: &endpoint_versions,
-            query_param_versions: &query_param_versions,
-            endpoint_variant: "ExportProcessGroup".to_string(),
-        };
-        let mut out = String::new();
-        emit_method(&ep, &EmitMode::Dynamic(ctx), &mut out);
+        let out = emit(&ep);
         assert!(
             !out.contains("tracing::debug!"),
-            "dynamic emitter must not emit tracing::debug!, because \
+            "the emitter must not emit tracing::debug!, because \
              build_request in client.rs already logs the request. Got:\n{out}"
         );
     }
 
     #[test]
-    fn dynamic_get_unit_with_query_uses_explicit_arm() {
+    fn get_unit_with_query_uses_explicit_arm() {
         use crate::parser::{QueryParam, QueryParamType};
         let ep = Endpoint {
             fn_name: "void_get".to_string(),
@@ -882,29 +739,21 @@ mod tests {
             }],
             ..inline_json_endpoint()
         };
-        let endpoint_versions = crate::canonical::VersionSet::new();
-        let query_param_versions = std::collections::BTreeMap::new();
-        let ctx = DynamicMethodCtx {
-            endpoint_versions: &endpoint_versions,
-            query_param_versions: &query_param_versions,
-            endpoint_variant: "VoidGet".to_string(),
-        };
-        let mut out = String::new();
-        emit_method(&ep, &EmitMode::Dynamic(ctx), &mut out);
+        let out = emit(&ep);
         // Explicit GET-with-query arm: real query is passed (NOT the &[] catch-all stub).
         assert!(
             out.contains("get_void_with_query(\"/foo\",") && out.contains(", &query)"),
-            "dynamic GET unit-with-query must dispatch via the explicit arm with &query, \
+            "GET unit-with-query must dispatch via the explicit arm with &query, \
              not the &[] catch-all stub. Got:\n{out}"
         );
         assert!(
             !out.contains(", &[]).await"),
-            "dynamic emitter must not emit the &[] catch-all stub for unit-return endpoints. Got:\n{out}"
+            "the emitter must not emit the &[] catch-all stub for unit-return endpoints. Got:\n{out}"
         );
     }
 
     #[test]
-    fn dynamic_emitter_skips_form_encoded() {
+    fn skips_form_encoded() {
         use crate::parser::RequestBodyKind;
         let ep = Endpoint {
             fn_name: "create_token".to_string(),
@@ -913,18 +762,10 @@ mod tests {
             body_kind: Some(RequestBodyKind::FormEncoded),
             ..inline_json_endpoint()
         };
-        let endpoint_versions = crate::canonical::VersionSet::new();
-        let query_param_versions = std::collections::BTreeMap::new();
-        let ctx = DynamicMethodCtx {
-            endpoint_versions: &endpoint_versions,
-            query_param_versions: &query_param_versions,
-            endpoint_variant: "CreateToken".to_string(),
-        };
-        let mut out = String::new();
-        emit_method(&ep, &EmitMode::Dynamic(ctx), &mut out);
+        let out = emit(&ep);
         assert!(
             out.is_empty(),
-            "dynamic emitter must skip FormEncoded endpoints (manual handling \
+            "the emitter must skip FormEncoded endpoints (manual handling \
              like NifiClient::login). Got:\n{out}"
         );
     }
