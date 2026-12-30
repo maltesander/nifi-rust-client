@@ -105,7 +105,7 @@ pub(crate) enum Commands {
     Login,
     /// Revoke and delete the cached token
     Logout,
-    /// Show NiFi cluster status
+    /// Show the name, version and build of the NiFi server
     Status,
 
     /// Manage CLI configuration and contexts
@@ -391,7 +391,7 @@ pub(crate) struct FlowReplaceArgs {
     /// Snapshot file previously produced by `nifictl flow export`
     pub(crate) file: PathBuf,
     /// Stop the group, wait until it has stopped, replace, then start it again.
-    /// NiFi refuses to replace running components
+    /// Without it, NiFi stops only the processors that change and leaves them stopped
     #[arg(long = "stop-first")]
     pub(crate) stop_first: bool,
 }

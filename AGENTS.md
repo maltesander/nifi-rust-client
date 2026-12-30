@@ -10,10 +10,10 @@ the crate READMEs.
 crates/nifi-openapi-gen/   Generator. Runs from build.rs of the other crates.
   specs/x.y.z/             nifi-api.json and fn_names.txt per NiFi version
   src/parser.rs, content_type.rs, naming*.rs, non_additive_*.rs, canonical.rs
-  src/emit/                Rust code emitters (method.rs is shared by both modes)
+  src/emit/                Rust code emitters. client/ writes the API of the client.
   src/docs/, src/repo/     Update READMEs, Cargo features and other files in the repo
 crates/nifi-rust-client/   Library. client.rs, builder.rs, error.rs, wait.rs etc. are hand-written.
-crates/nifictl/            CLI. Uses the client in dynamic mode.
+crates/nifictl/            CLI, with the API of the newest NiFi version
 tests/                     Integration tests against a real NiFi (Docker, not published)
 release/                   Steps that `cargo release` runs, and the SBOM script
 ```
@@ -27,17 +27,13 @@ generated too: edit the template in `src/docs/` or `src/repo/`, then run
 
 | Task | Command |
 |------|---------|
-| Everything except static mode | `cargo test --workspace --all-features --exclude nifi-integration-tests` |
-| Static client tests | `cargo test -p nifi-rust-client` |
-| One NiFi version | `cargo test -p nifi-rust-client --no-default-features --features nifi-2-9-0` |
+| All tests | `cargo test --workspace --all-features` |
+| Client with an older API | `cargo test -p nifi-rust-client --no-default-features --features nifi-2-9-0` |
 | Generated files up to date | `cargo run -p nifi-openapi-gen -- --check` |
 | Before every commit | `pre-commit run --all-files` |
 | Real NiFi | `./tests/run.sh` (add `--skip-cleanup` to keep it running) |
 
-- **Always run both of the first two.** `nifictl` turns on the `dynamic` feature, and Cargo then
-  enables it for the whole build. That removes the static API, so a workspace build silently skips
-  the static tests.
-- `cargo test --workspace` without the `--exclude` does not compile, for the same reason.
+- The tests in `tests/` need a real NiFi and are ignored in a normal run. `tests/run.sh` runs them.
 - Git hooks may not be installed, so do not assume that a commit was checked.
 - Put extra build directories under `target/`, not under `/tmp`.
 
@@ -52,21 +48,21 @@ Procedures: use the `add-nifi-version` skill for a new NiFi version and `/releas
   build on purpose.
 - Conventional commits. They become the changelog, so never edit a `CHANGELOG.md` by hand.
 
-## The two modes
+## Versions
 
-| | Static (default) | Dynamic (`dynamic` feature) |
-|---|---|---|
-| Client | `NifiClient` | `DynamicClient`, detects the server version |
-| API | One NiFi version, chosen by feature `nifi-x-y-z` | All versions merged, checked at runtime |
-| Enum fields | Rust enums | `Option<String>` plus a helper enum with `as_str` and `from_wire` |
+One client is generated from the merged specs of all versions.
 
-- Static mode allows exactly one version feature. Users need `default-features = false` to pick one
-  other than the latest.
-- The two modes are never compiled together. Write shared helpers once against `mode::Client` and
-  `mode::types` (`src/mode.rs`), and re-export them with a `_dynamic` suffix in dynamic mode.
-  `bulk.rs` is the shortest example.
+- Feature `nifi-x-y-z` means all API up to that version and enables the one before it. **Features may
+  only add API**, because Cargo combines the features of all crates in a build. Use
+  `#[cfg(feature = "nifi-x-y-z")]`, never `cfg(not(..))`: it also skips tests silently.
+- Newer endpoints, types and fields are gated. **Method signatures and enum variants are not**, they
+  only say "Since NiFi x.y.z" in the docs.
+- Endpoints and query parameters that not every version has call `require_endpoint` or
+  `require_query_param`, which read `server_version()` once. All others send no extra request.
+- Removed API stays, with "Removed in NiFi x.y.z" and a second bound in its `VersionRange`.
+- Only major and minor are compared.
+- Enums keep unknown values in `Unknown(String)`. Do not add a `Default` to them.
 - "Latest" means highest by semver. `2.10.0` sorts before `2.6.0` as a string, which has caused bugs.
-- `src/dynamic/{client,strategy}.rs` are copied into `$OUT_DIR` by `build.rs`.
 
 ## Client rules
 

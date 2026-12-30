@@ -14,7 +14,7 @@ use std::path::Path;
 use nifi_openapi_gen::canonical::canonicalize_or_panic;
 use nifi_openapi_gen::docs::{
     emit_api_changes, emit_client_readme_examples, emit_integration_coverage, emit_lib_rs_examples,
-    emit_resource_accessors, emit_versions_table,
+    emit_versions_table,
 };
 use nifi_openapi_gen::layout::RepoLayout;
 use nifi_openapi_gen::non_additive_overrides::NonAdditiveOverrides;
@@ -101,9 +101,6 @@ fn main() {
 
     // README versions table (workspace + client)
     edits.extend(emit_versions_table(&layout, &all_parsed));
-
-    // Resource accessors table (client README)
-    edits.extend(emit_resource_accessors(&layout, &all_parsed));
 
     // README examples (client README)
     let crate_version = read_crate_version_shorthand(&client_toml);

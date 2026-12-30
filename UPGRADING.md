@@ -3,6 +3,84 @@
 What you may have to change when you upgrade. The full list of changes is in
 [CHANGELOG.md](CHANGELOG.md).
 
+## 0.19.0
+
+### nifi-rust-client
+
+There is one client now. It works with all supported NiFi versions, so static and dynamic mode are
+gone. Most changes are renames that the compiler points out.
+
+**Cargo features.** `nifi-x-y-z` now means "all API up to this version" instead of "exactly this
+version", and `dynamic` is gone.
+
+| You had | Use |
+|---|---|
+| `features = ["dynamic"]`, with or without `default-features = false` | No features. The default covers all versions. |
+| `default-features = false, features = ["nifi-2-9-0"]` | The same. It is now the oldest server you support, and newer servers work too. |
+
+If you used dynamic mode:
+
+| 0.18 | 0.19 |
+|---|---|
+| `DynamicClient` | `NifiClient` |
+| `builder.build_dynamic()` | `builder.build()` |
+| `dynamic::types::X`, `dynamic::api::X` | `types::X`, `api::X` |
+| `wait::processor_state_dynamic` and all other `_dynamic` functions | The same name without `_dynamic` |
+| `client.detected_version()`, `client.detect_version().await` | `client.server_version().await?`. It asks the server once. `login` does not do it any more. |
+| `client.cluster_node_id()` | `client.cluster_node_id().await?`. It asks the server every time and returns errors. |
+| `DynamicClient::new(client)`, `from_client(client)`, `client.inner()` | Not needed, it is the same client |
+| `client.supports(Endpoint::X)` | Compare `server_version()`, or call the method and handle `UnsupportedEndpoint` |
+| `builder.version_strategy(..)` | Delete it. A server that is newer than the client works and logs a warning. |
+| `NifiError::UnsupportedVersion` | Gone, see the line above |
+
+If you used static mode:
+
+| 0.18 | 0.19 |
+|---|---|
+| `v2_9_0::types::X`, `v2_9_0::api::X` | `types::X`, `api::X` |
+| Any method worked if the feature had it | A method that the server is too old for returns `UnsupportedEndpoint`. To check this, the client reads the server version before the first call of a method that not every version has. |
+
+**Enums** are the same type everywhere, also in fields that were `Option<String>` in dynamic mode:
+
+```rust
+// Dynamic mode before
+if component.state.as_deref() == Some("RUNNING") {}
+component.state = Some("STOPPED".to_string());
+let state = ProcessorDtoState::from_wire("RUNNING"); // Option<ProcessorDtoState>
+
+// Now
+if component.state == Some(ProcessorDtoState::Running) {}
+component.state = Some(ProcessorDtoState::Stopped);
+let state = ProcessorDtoState::from("RUNNING"); // ProcessorDtoState
+```
+
+- They have a new variant `Unknown(String)` for values this client does not know. A `match` needs a
+  `_` arm, because new NiFi versions add values.
+- They are not `Copy` any more. Use `.clone()` or borrow them.
+- They have no `Default`. Leave the field `None` or name a value.
+- To get the text, use `as_str()` or `to_string()`.
+- `NifiError::UnsupportedEnumVariant` is gone. The server checks values that it does not know.
+
+**Structs** are no longer `#[non_exhaustive]` in dynamic mode, so you can write literals. End them
+with `..Default::default()` and patterns with `..`. Otherwise your code stops compiling when a new
+NiFi version, or a feature that another crate enables, adds a field.
+
+**Errors.** `UnsupportedEndpoint` and `UnsupportedQueryParam` have the fields `server_version` and
+`available` instead of `version`, `detected_version` and `supported_in`. `InvalidServerVersion` is
+new.
+
+### nifictl
+
+- **`version_strategy`** in a context has no effect and causes a warning. Delete the line.
+- **Invalid enum values** in flags are found before anything else. The exit code is 2 instead of 1,
+  and `--help` lists the possible values.
+
+### nifi-openapi-gen
+
+- `GenerateConfig::dynamic` and `GenerateConfig::from_cargo_env` are gone, `generate_client` takes no
+  config, and it writes `api/`, `types/` and `newest.rs`
+  instead of one directory per version.
+
 ## 0.18.0
 
 All three crates now share one version. `nifictl` jumps from 0.6 to 0.18, and `nifi-openapi-gen` from

@@ -258,6 +258,10 @@ impl NifiClientBuilder {
     }
 
     /// Build the [`NifiClient`].
+    ///
+    /// The client does not follow redirects, because that would send request
+    /// bodies, including the login password, to another server. A redirect gives
+    /// [`NifiError::Api`] with its status and target.
     pub fn build(self) -> Result<NifiClient, NifiError> {
         if self.danger_accept_invalid_certs {
             INVALID_CERTS_WARNED.call_once(|| {

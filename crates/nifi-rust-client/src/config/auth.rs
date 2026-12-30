@@ -4,6 +4,47 @@
 //! The [`AuthProvider`] trait abstracts how a NiFi client obtains its JWT
 //! token, enabling username/password login, pre-shared tokens, environment
 //! variable lookups, and custom strategies (vault, mTLS exchange, etc.).
+//!
+//! With a provider, the client logs in again when a request gets a 401, and
+//! repeats the request once:
+//!
+//! ```no_run
+//! use nifi_rust_client::NifiClientBuilder;
+//! use nifi_rust_client::config::auth::PasswordAuth;
+//!
+//! # async fn example() -> Result<(), nifi_rust_client::NifiError> {
+//! let client = NifiClientBuilder::new("https://nifi.example.com:8443")?
+//!     .auth_provider(PasswordAuth::new("admin", "password"))
+//!     .build()?;
+//! client.authenticate().await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Keeping a token
+//!
+//! A program that runs often, such as a command-line tool, can save the token
+//! instead of logging in each time. Protect the file, because the token is as good
+//! as a password until it expires.
+//!
+//! ```no_run
+//! # async fn example(client: nifi_rust_client::NifiClient) -> std::io::Result<()> {
+//! if let Some(token) = client.token().await {
+//!     std::fs::write("nifi-token", token.as_bytes())?;
+//! }
+//!
+//! // In the next run
+//! client.set_token(std::fs::read_to_string("nifi-token")?).await;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Clusters
+//!
+//! In a NiFi 2.x cluster, a token issued by one node is valid on all nodes. The
+//! client can talk to a plain round-robin load balancer, without sticky sessions.
+//! If a node briefly rejects a token while the cluster rotates its keys, a provider
+//! covers that too.
 
 use std::fmt;
 use std::sync::Arc;

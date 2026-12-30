@@ -27,8 +27,15 @@ If no version was given, compare `ls crates/nifi-openapi-gen/specs` with
    |---|---|
    | Non-additive change | `NonAdditiveOverrides::approved()` in `non_additive_overrides.rs`. Only if older and newer servers both still work with the merged type. |
    | Method name collision or drift | `NAMING_OVERRIDES` in `naming_overrides.rs` |
+   | Changed or new required parameter | Same place, but the merged method must still work with old servers |
+   | Two endpoints of different versions with one method name | `NAMING_OVERRIDES` |
    | Unknown content type | New variant in `content_type.rs`, then every `match` the compiler reports |
    | Unknown schema type | New arm in `parser.rs` |
+
+   **Removed or renamed API** stays in the client. An approved `EndpointRemoved`, `FieldRemoved` or
+   `QueryParamRemoved` adds "Removed in NiFi x.y.z" to the docs and a check before the request. If
+   something took its place, name it in `replaced_by`, so that the docs link to it. If only the
+   operation ID changed, keep the old method name with `NAMING_OVERRIDES`.
 
    Never add a `_ =>` arm or edit `fn_names.txt` to silence a panic.
 
@@ -36,11 +43,12 @@ If no version was given, compare `ls crates/nifi-openapi-gen/specs` with
    conditional fields, check whether the stock test flow sets them. If not, add an entry to
    `FIELD_PRESENCE_OVERRIDES` with the reason.
 
-5. **Test both modes.** Run these at the same time with separate `CARGO_TARGET_DIR`s:
+5. **Test the client.** Run these at the same time with separate `CARGO_TARGET_DIR`s under
+   `target/`:
 
    ```bash
-   cargo test -p nifi-rust-client                   # static mode
-   cargo test -p nifi-rust-client -p nifictl --all-features  # dynamic mode
+   cargo test --workspace --all-features
+   cargo test -p nifi-rust-client --no-default-features  # only the oldest API
    ```
 
 6. **Test against the real server.** `./tests/run.sh --nifi-version=x.y.z` needs Docker and

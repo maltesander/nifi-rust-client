@@ -10,12 +10,11 @@ and writes the Rust API. The client runs it from `build.rs`.
 
 These items are stable within a `0.x` minor version. Use them from a `build.rs`:
 
-- `nifi_openapi_gen::build_api::GenerateConfig` and its constructors
-  (`from_cargo_env`, `from_specs_dir`)
+- `nifi_openapi_gen::build_api::GenerateConfig` and `GenerateConfig::from_specs_dir`
 - `nifi_openapi_gen::build_api::generate_client`
 - `nifi_openapi_gen::build_api::generate_integration_tests`
 - `nifi_openapi_gen::specs_dir()`
-- The files written to `out_dir`: `generated_lib.rs`, `vX_Y_Z/{api,types}/*.rs`, `dynamic/*`
+- The files written to `out_dir`: `generated_lib.rs`, `newest.rs`, `api/*.rs`, `types/*.rs`
 
 Everything else is public only so that this repo's own tests can use it. It is hidden on docs.rs and
 can change in any release.
@@ -24,11 +23,15 @@ can change in any release.
 
 `build.rs` in the client writes this code to `$OUT_DIR`. It is not checked in:
 
-- `v{version}/types/<tag>.rs` — the data types of one NiFi version
-- `v{version}/api/<tag>.rs` — the methods of one NiFi version
-- `dynamic/types/<tag>.rs` — types that cover all versions
-- `dynamic/api/<tag>.rs` — methods that check the server version before each call
-- `dynamic/availability.rs` — which version supports which endpoint and query parameter
+- `types/<tag>.rs` — the data types of all versions
+- `api/<tag>.rs` — the methods of all versions
+- `newest.rs` — the newest version that the client knows
+- `generated_lib.rs` — the module declarations that `lib.rs` includes
+
+All versions are merged into one API. What the oldest version does not have gets a
+`#[cfg(feature = "nifi-x-y-z")]` and a "Since NiFi x.y.z" in its documentation. Endpoints and query
+parameters that not every version has also check the version of the server before the request. API
+that NiFi removes stays and is marked as removed.
 
 The code is formatted with `prettyplease`.
 
@@ -39,8 +42,8 @@ the specs:
 
 - `README.md` — the table of supported versions
 - `NIFI_API_CHANGES.md` — the API changes per version
-- `crates/nifi-rust-client/README.md` and `src/lib.rs` — examples, feature flags and the accessor table
-- `crates/nifi-rust-client/Cargo.toml` and `tests/Cargo.toml` — the version features
+- `crates/nifi-rust-client/README.md` and `src/lib.rs` — supported versions, dependency example and feature flags
+- `crates/nifi-rust-client/Cargo.toml` — the version features
 - `tests/COVERAGE.md` — which API additions have an integration test
 - `tests/docker-compose.yml` — the default NiFi image
 - `specs/<version>/fn_names.txt` — the method names of each version
@@ -103,14 +106,13 @@ NIFI_VERSION=x.y.z NIFI_SOURCE=dist ./crates/nifi-openapi-gen/scripts/fetch-nifi
 cargo run -p nifi-openapi-gen
 
 # 3. Check that the client builds and the tests pass
-cargo test -p nifi-openapi-gen
-cargo test -p nifi-rust-client --no-default-features --features nifi-x-y-z
-cargo test -p nifi-rust-client --features dynamic
+cargo test --workspace --all-features
+cargo test -p nifi-rust-client --no-default-features
 
 # 4. Commit everything that changed
 git add crates/nifi-openapi-gen/specs/x.y.z \
         crates/nifi-rust-client/{Cargo.toml,README.md,src/lib.rs} \
-        tests/{Cargo.toml,COVERAGE.md,docker-compose.yml} \
+        tests/{COVERAGE.md,docker-compose.yml} \
         README.md NIFI_API_CHANGES.md
 ```
 
@@ -138,12 +140,12 @@ Methods and types get their documentation from the spec:
 | `src/parser.rs`, `src/parser_strict.rs` | Read a spec and reject shapes the generator does not know |
 | `src/content_type.rs` | The request and response content types that are supported |
 | `src/naming.rs`, `src/naming_overrides.rs` | Choose method names |
-| `src/canonical.rs` | Merges all versions into one API for dynamic mode |
+| `src/canonical.rs` | Merges all versions into one API |
 | `src/non_additive_detector.rs`, `src/non_additive_overrides.rs` | Find incompatible changes between versions |
 | `src/diff/` | Compares two parsed specs |
 | `src/plan.rs`, `src/layout.rs` | Plan and apply file changes, and know where the files are |
-| `src/emit/` | Writes the static API |
-| `src/emit/dynamic/` | Writes the dynamic API |
+| `src/version_ranges.rs` | Turns lists of versions into "since" and "removed in" |
+| `src/emit/client/` | Writes the API of the client |
 | `src/emit/cli/` | Writes the `nifictl` subcommands |
 | `src/emit/integration/` | Writes integration tests |
 | `src/docs/` | Writes the generated parts of the Markdown files |

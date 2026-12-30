@@ -41,6 +41,13 @@
 //! enabled, the highest one counts. This also applies if another crate in your
 //! build enables it.
 //!
+//! New NiFi versions add fields and enum values. So that your code still compiles
+//! after an upgrade, or when another crate enables a higher feature:
+//!
+//! - End struct literals with `..Default::default()` and patterns with `..`.
+//! - Give a `match` on an enum a `_` arm. Values that this client does not know
+//!   are kept in the variant `Unknown`.
+//!
 //! To learn the version of the server, call [`NifiClient::server_version`]. A
 //! server that is newer than this crate works too, but logs a warning.
 //!
@@ -59,6 +66,12 @@
 //!   [`NifiClientBuilder::auth_provider`] to enable auto-refresh on 401.
 //! - [`config::retry::RetryPolicy`] — exponential-backoff retry on transient
 //!   errors, configured via [`NifiClientBuilder::retry_policy`].
+//! - [`wait`] — poll until a component has reached a state or a request has
+//!   finished.
+//! - [`bulk`] — start, stop or enable everything in a process group.
+//! - [`pagination`] — read the flow history page by page.
+//! - [`streaming`] — download large content in chunks.
+//! - [`require!`] — turn a missing field into an error.
 //!
 //! ## Running examples
 //!
@@ -117,3 +130,8 @@ pub use zeroize::Zeroizing;
 
 // The generated modules `api` and `types`.
 include!(concat!(env!("OUT_DIR"), "/generated_lib.rs"));
+
+/// Compiles the examples in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

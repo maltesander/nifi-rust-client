@@ -166,9 +166,9 @@ impl NifiClient {
     ///
     /// # Token lifetime and expiry
     ///
-    /// NiFi JWTs expire after 12 hours by default (configurable server-side via
-    /// `nifi.security.user.login.identity.provider.expiration`). Once expired,
-    /// any API call returns [`NifiError::Unauthorized`]. Configure an
+    /// NiFi tokens last at most 12 hours. For LDAP and Kerberos logins the server
+    /// can shorten this with `Authentication Expiration` in
+    /// `login-identity-providers.xml`. Once expired, any API call returns [`NifiError::Unauthorized`]. Configure an
     /// [`AuthProvider`] on the builder to enable
     /// automatic token refresh on 401 responses.
     ///
