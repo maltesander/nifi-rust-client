@@ -147,9 +147,10 @@ pub async fn process_group_controller_services_state(
                 let Some(component) = service.component.as_ref() else {
                     return false;
                 };
-                let Some(state) = component.state.as_ref().map(|s| s.as_str()) else {
+                let Some(state) = component.state.as_ref() else {
                     return false;
                 };
+                let state = state.as_str();
                 if state == wire {
                     return true;
                 }

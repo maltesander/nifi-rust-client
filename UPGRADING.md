@@ -19,7 +19,7 @@ All three crates now share one version. `nifictl` jumps from 0.6 to 0.18, and `n
   `NifiError::Auth`.
 - **`.` and `..` as path parameters** give `NifiError::Configuration`.
 - **`wait::process_group_controller_services_state`** ignores services inherited from parent groups
-  and includes those of child groups Invalid services no longer block it on
+  and includes those of child groups. Invalid services no longer block it on
   NiFi 2.6, where they stay in `ENABLING`.
 - **Dynamic mode** leaves unset fields in request envelopes out instead of sending `null`.
 - **Tracing:** one `nifi_request` span replaces the spans of the single helpers.
