@@ -12,7 +12,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{nifictl, nifictl_in};
 use serde_json::{Value, json};
-use wiremock::matchers::{body_partial_json, header, method, path};
+use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -143,6 +143,115 @@ fn with_token(server: &MockServer, args: &[&str]) -> Command {
     cmd.args(["--url", &server.uri(), "--token", "t"])
         .args(args);
     cmd
+}
+
+// ── NiFi versions ──────────────────────────────────────────────────────────
+
+/// The setting has no effect any more, but configs that have it stay valid.
+#[tokio::test]
+async fn version_strategy_is_accepted_and_warned_about() {
+    let server = nifi().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = password_config(dir.path(), &server.uri(), "password_env = \"PW\"");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let text = text.replace(
+        "[contexts.auth]",
+        "version_strategy = \"closest\"\n[contexts.auth]",
+    );
+    std::fs::write(&config, text).unwrap();
+    mount_login(&server, &jwt("admin")).await;
+
+    let output = nifictl_in(dir.path())
+        .env("PW", "pw")
+        .arg("--config")
+        .arg(&config)
+        .arg("status")
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    serde_json::from_str::<Value>(&stdout(&output)).unwrap();
+    assert_eq!(stderr(&output).matches("version_strategy").count(), 1);
+}
+
+#[tokio::test]
+async fn unknown_enum_argument_is_rejected() {
+    let server = nifi().await;
+    let args = [
+        "systemdiagnostics",
+        "get-system-diagnostics",
+        "--diagnostic-level",
+        "FOO",
+    ];
+    let output = with_token(&server, &args).output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("VERBOSE"), "{}", stderr(&output));
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn enum_argument_is_sent() {
+    let server = nifi().await;
+    Mock::given(method("GET"))
+        .and(path("/nifi-api/system-diagnostics"))
+        .and(query_param("diagnosticLevel", "VERBOSE"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let args = [
+        "systemdiagnostics",
+        "get-system-diagnostics",
+        "--diagnostic-level",
+        "VERBOSE",
+    ];
+    assert_ok(&with_token(&server, &args).output().unwrap());
+}
+
+#[tokio::test]
+async fn too_old_server_names_the_needed_version() {
+    let server = MockServer::start().await;
+    Mock::given(path("/nifi-api/flow/about"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "about": { "title": "NiFi", "version": "2.8.0" }
+        })))
+        .mount(&server)
+        .await;
+    let output = with_token(&server, &["connectors", "get-connector", "c"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("2.9 or newer"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+/// Reading the version needs a permission that other commands do not need.
+#[tokio::test]
+async fn cached_token_works_for_a_user_who_may_not_read_the_version() {
+    let server = MockServer::start().await;
+    mount_login(&server, &jwt("admin")).await;
+    Mock::given(path("/nifi-api/flow/about"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    Mock::given(path("/nifi-api/processors/p"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "p" })))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = password_config(dir.path(), &server.uri(), "");
+    login(dir.path(), &config);
+
+    let output = nifictl_in(dir.path())
+        .arg("--config")
+        .arg(&config)
+        .args(["--username", "admin", "processors", "get-processor", "p"])
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    assert_eq!(logins(&server).await, 1);
 }
 
 // ── Responses that are not a named JSON type ───────────────────────────────

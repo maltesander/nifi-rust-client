@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::NifiClient;
 use nifi_rust_client::wait::{
     self, ControllerServiceTargetState, ProcessorTargetState, WaitConfig,
 };
@@ -219,7 +219,7 @@ pub fn peek_wait_plan(
 pub async fn run_wait_plan(
     plan: WaitPlan,
     dispatch_result: Value,
-    client: &DynamicClient,
+    client: &NifiClient,
     timeout: Duration,
 ) -> Result<CliOutput, CliError> {
     let config = WaitConfig {
@@ -231,13 +231,12 @@ pub async fn run_wait_plan(
             processor_id,
             target,
         } => {
-            let entity =
-                wait::processor_state_dynamic(client, &processor_id, target, config).await?;
+            let entity = wait::processor_state(client, &processor_id, target, config).await?;
             CliOutput::from_entity(&entity)
         }
         WaitPlan::ControllerServiceState { service_id, target } => {
             let entity =
-                wait::controller_service_state_dynamic(client, &service_id, target, config).await?;
+                wait::controller_service_state(client, &service_id, target, config).await?;
             CliOutput::from_entity(&entity)
         }
         WaitPlan::ParameterContextUpdate { context_id } => {
@@ -251,8 +250,7 @@ pub async fn run_wait_plan(
                 })?
                 .to_string();
             let entity =
-                wait::parameter_context_update_dynamic(client, &context_id, &request_id, config)
-                    .await?;
+                wait::parameter_context_update(client, &context_id, &request_id, config).await?;
             CliOutput::from_entity(&entity)
         }
         WaitPlan::ProvenanceQuery => {
@@ -265,7 +263,7 @@ pub async fn run_wait_plan(
                     )
                 })?
                 .to_string();
-            let dto = wait::provenance_query_dynamic(client, &query_id, config).await?;
+            let dto = wait::provenance_query(client, &query_id, config).await?;
             CliOutput::from_entity(&dto)
         }
     }
@@ -274,7 +272,7 @@ pub async fn run_wait_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::dynamic_client_on;
+    use crate::test_support::client_on;
     use serde_json::json;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -515,13 +513,13 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let dyn_client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
 
         let plan = super::WaitPlan::ProcessorState {
             processor_id: "proc-1".to_string(),
             target: super::ProcessorTargetState::Running,
         };
-        let out = super::run_wait_plan(plan, json!({}), &dyn_client, Duration::from_secs(2))
+        let out = super::run_wait_plan(plan, json!({}), &client, Duration::from_secs(2))
             .await
             .unwrap();
         match out {
@@ -546,13 +544,13 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let dyn_client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
 
         let plan = super::WaitPlan::ControllerServiceState {
             service_id: "svc-1".to_string(),
             target: super::ControllerServiceTargetState::Enabled,
         };
-        let out = super::run_wait_plan(plan, json!({}), &dyn_client, Duration::from_secs(2))
+        let out = super::run_wait_plan(plan, json!({}), &client, Duration::from_secs(2))
             .await
             .unwrap();
         match out {
@@ -589,13 +587,13 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let dyn_client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
 
         let plan = super::WaitPlan::ParameterContextUpdate {
             context_id: "ctx-1".to_string(),
         };
         let dispatch = json!({ "request": { "requestId": "req-1" } });
-        let out = super::run_wait_plan(plan, dispatch, &dyn_client, Duration::from_secs(2))
+        let out = super::run_wait_plan(plan, dispatch, &client, Duration::from_secs(2))
             .await
             .unwrap();
         match out {
@@ -613,14 +611,13 @@ mod tests {
     async fn run_wait_plan_parameter_context_missing_request_id_errors() {
         let mock = MockServer::start().await;
 
-        let dyn_client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
 
         let plan = super::WaitPlan::ParameterContextUpdate {
             context_id: "ctx-1".to_string(),
         };
         let dispatch = json!({});
-        let result =
-            super::run_wait_plan(plan, dispatch, &dyn_client, Duration::from_secs(2)).await;
+        let result = super::run_wait_plan(plan, dispatch, &client, Duration::from_secs(2)).await;
         match result {
             Err(crate::error::CliError::User(msg)) => {
                 assert!(
@@ -650,11 +647,11 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let dyn_client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
 
         let plan = super::WaitPlan::ProvenanceQuery;
         let dispatch = json!({ "provenance": { "id": "q-1" } });
-        let out = super::run_wait_plan(plan, dispatch, &dyn_client, Duration::from_secs(2))
+        let out = super::run_wait_plan(plan, dispatch, &client, Duration::from_secs(2))
             .await
             .unwrap();
         match out {
@@ -669,12 +666,11 @@ mod tests {
     async fn run_wait_plan_provenance_missing_id_errors() {
         let mock = MockServer::start().await;
 
-        let dyn_client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
 
         let plan = super::WaitPlan::ProvenanceQuery;
         let dispatch = json!({});
-        let result =
-            super::run_wait_plan(plan, dispatch, &dyn_client, Duration::from_secs(2)).await;
+        let result = super::run_wait_plan(plan, dispatch, &client, Duration::from_secs(2)).await;
         match result {
             Err(crate::error::CliError::User(msg)) => {
                 assert!(

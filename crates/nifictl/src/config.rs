@@ -22,6 +22,7 @@ pub struct Context {
     pub insecure: bool,
     pub ca_cert_path: Option<String>,
     pub proxied_entities_chain: Option<String>,
+    /// Has no effect. Accepted so that existing files stay valid.
     pub version_strategy: Option<String>,
     pub auth: AuthConfig,
 }

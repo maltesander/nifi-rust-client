@@ -8,7 +8,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::NifiClient;
 use nifi_rust_client::wait::WaitConfig;
 use serde_json::Value;
 
@@ -82,7 +82,7 @@ impl<'a> Session<'a> {
         ResolvedParams::resolve(self.target.clone(), flags, env, self.context.as_ref())
     }
 
-    async fn connect(&self) -> Result<DynamicClient, CliError> {
+    async fn connect(&self) -> Result<NifiClient, CliError> {
         let params = self.params()?;
         match self.token_file() {
             Ok(file) => params.connect_with_cache(&file).await,
@@ -94,7 +94,7 @@ impl<'a> Session<'a> {
 
     /// An authenticated client, or an offline one for `--dry-run`, which
     /// needs no credentials.
-    async fn client(&self) -> Result<DynamicClient, CliError> {
+    async fn client(&self) -> Result<NifiClient, CliError> {
         if self.globals.dry_run {
             self.target.offline_client()
         } else {

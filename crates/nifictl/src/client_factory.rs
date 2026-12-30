@@ -4,8 +4,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use nifi_rust_client::dynamic::{DynamicClient, VersionResolutionStrategy};
-use nifi_rust_client::{NifiClientBuilder, NifiError};
+use nifi_rust_client::{NifiClient, NifiClientBuilder, NifiError};
 
 use crate::config::{AuthConfig, Context};
 use crate::error::CliError;
@@ -257,8 +256,8 @@ impl Target {
     }
 
     /// A client for `--dry-run`. Handlers never send anything with it.
-    pub fn offline_client(&self) -> Result<DynamicClient, CliError> {
-        Ok(self.builder()?.build_dynamic()?)
+    pub fn offline_client(&self) -> Result<NifiClient, CliError> {
+        Ok(self.builder()?.build()?)
     }
 }
 
@@ -276,7 +275,6 @@ pub struct ResolvedParams {
     pub auth: ResolvedAuth,
     pub ca_cert_path: Option<String>,
     pub proxied_entities_chain: Option<String>,
-    pub version_strategy: VersionResolutionStrategy,
 }
 
 impl ResolvedParams {
@@ -288,25 +286,23 @@ impl ResolvedParams {
         env: Credentials,
         context: Option<&Context>,
     ) -> Result<Self, CliError> {
+        if context.is_some_and(|c| c.version_strategy.is_some()) {
+            eprintln!(
+                "warning: version_strategy has no effect any more and can be deleted \
+                 from the config file"
+            );
+        }
         Ok(Self {
             target,
             auth: resolve_auth(flags, env, context)?,
             ca_cert_path: context.and_then(|c| c.ca_cert_path.clone()),
             proxied_entities_chain: context.and_then(|c| c.proxied_entities_chain.clone()),
-            version_strategy: context
-                .and_then(|c| c.version_strategy.as_deref())
-                .map(parse_strategy)
-                .transpose()?
-                .unwrap_or_default(),
         })
     }
 
     /// Build a client with all TLS and proxy settings but no session yet.
-    fn unauthenticated_client(&self) -> Result<DynamicClient, CliError> {
-        let mut builder = self
-            .target
-            .builder()?
-            .version_strategy(self.version_strategy);
+    fn unauthenticated_client(&self) -> Result<NifiClient, CliError> {
+        let mut builder = self.target.builder()?;
         if let Some(path) = &self.ca_cert_path {
             builder = builder.add_root_certificate(&read_pem("ca_cert_path", path)?);
         }
@@ -317,24 +313,23 @@ impl ResolvedParams {
             builder =
                 builder.client_identity_pem(&read_pem("client_identity_path", identity_path)?)?;
         }
-        Ok(builder.build_dynamic()?)
+        Ok(builder.build()?)
     }
 
     /// Connect and authenticate without looking at the token cache.
-    pub async fn connect(&self) -> Result<DynamicClient, CliError> {
+    ///
+    /// Only a password causes a request. The server sees a token or certificate
+    /// with the first command.
+    pub async fn connect(&self) -> Result<NifiClient, CliError> {
         let client = self.unauthenticated_client()?;
         match &self.auth {
             ResolvedAuth::Password { username, password } => {
                 let password = password.obtain(username, &self.target.url)?;
                 client.login(username, &password).await?;
             }
-            ResolvedAuth::Token(token) => {
-                client.set_token(token.clone()).await;
-                client.detect_version().await?;
-            }
-            ResolvedAuth::Mtls { .. } => {
-                client.detect_version().await?;
-            }
+            ResolvedAuth::Token(token) => client.set_token(token.clone()).await,
+            // The certificate is part of the client.
+            ResolvedAuth::Mtls { .. } => {}
         }
         Ok(client)
     }
@@ -344,7 +339,7 @@ impl ResolvedParams {
     ///
     /// If the server rejects the cached token, log in again. The rejection
     /// is reported when no password is available for that.
-    pub async fn connect_with_cache(&self, cache_file: &Path) -> Result<DynamicClient, CliError> {
+    pub async fn connect_with_cache(&self, cache_file: &Path) -> Result<NifiClient, CliError> {
         let ResolvedAuth::Password { username, password } = &self.auth else {
             return self.connect().await;
         };
@@ -354,8 +349,9 @@ impl ResolvedParams {
 
         let client = self.unauthenticated_client()?;
         client.set_token(token).await;
-        match client.detect_version().await {
-            Ok(_) => Ok(client),
+        match client.server_version().await {
+            // Not every user may read the version, but the token was accepted.
+            Ok(_) | Err(NifiError::Forbidden { .. }) => Ok(client),
             Err(rejected @ NifiError::Unauthorized { .. }) => {
                 let Ok(password) = password.obtain(username, &self.target.url) else {
                     return Err(rejected.into());
@@ -401,18 +397,6 @@ fn read_pem(setting: &str, path: &str) -> Result<Vec<u8>, CliError> {
             format!("cannot read {setting} '{path}': {e}"),
         ))
     })
-}
-
-/// Parse a version strategy string ("strict" | "closest" | "latest").
-fn parse_strategy(s: &str) -> Result<VersionResolutionStrategy, CliError> {
-    match s {
-        "strict" => Ok(VersionResolutionStrategy::Strict),
-        "closest" => Ok(VersionResolutionStrategy::Closest),
-        "latest" => Ok(VersionResolutionStrategy::Latest),
-        other => Err(CliError::User(format!(
-            "unknown version_strategy '{other}'; expected strict, closest, or latest"
-        ))),
-    }
 }
 
 #[cfg(test)]

@@ -37,9 +37,13 @@ pub async fn login(params: &ResolvedParams, cache_file: &Path) -> Result<(), Cli
                 }
             }
         }
-        auth => eprintln!("{}", nothing_cached_message(auth, url)),
+        auth => {
+            client.server_version().await?;
+            eprintln!("{}", nothing_cached_message(auth, url));
+        }
     }
-    if let Some(version) = client.detected_version() {
+    // Not every user may read the version. That does not make the login fail.
+    if let Ok(version) = client.server_version().await {
         eprintln!("NiFi version: {version}");
     }
     Ok(())

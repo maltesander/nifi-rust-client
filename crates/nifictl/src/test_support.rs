@@ -2,8 +2,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use nifi_rust_client::NifiClientBuilder;
-use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::{NifiClient, NifiClientBuilder};
 use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -22,7 +21,7 @@ pub fn jwt_expiring_at(exp: i64) -> String {
 }
 
 /// A client connected to `mock`, which reports NiFi 2.9.0.
-pub async fn dynamic_client_on(mock: &MockServer) -> DynamicClient {
+pub async fn client_on(mock: &MockServer) -> NifiClient {
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -30,11 +29,10 @@ pub async fn dynamic_client_on(mock: &MockServer) -> DynamicClient {
         })))
         .mount(mock)
         .await;
-    let client = NifiClientBuilder::new(&mock.uri())
+    NifiClientBuilder::new(&mock.uri())
         .unwrap()
         .build()
-        .unwrap();
-    DynamicClient::from_client(client).await.unwrap()
+        .unwrap()
 }
 
 pub fn ctx(base_url: &str, dry_run: bool) -> CliCtx<'_> {

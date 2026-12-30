@@ -1,14 +1,16 @@
 use std::collections::HashMap;
 
 use crate::content_type::{RequestBodyKind, ResponseBodyKind};
-use crate::parser::{ApiSpec, Endpoint, HttpMethod, PathParam, QueryParamType, TagGroup};
+use crate::parser::{
+    ApiSpec, Endpoint, HttpMethod, PathParam, QueryParam, QueryParamType, TagGroup,
+};
 use crate::util::format_source;
 
 /// Emit all generated CLI code.
 ///
 /// Accepts all parsed specs (sorted oldest → newest). The **latest** spec
 /// drives the endpoint surface; older specs are only used to establish
-/// canonical fn_names that match the dynamic dispatch layer (which
+/// canonical fn_names that match the client (which
 /// canonicalizes by `(path, method)` using the oldest version's name).
 ///
 /// Returns a `Vec<(filename, source)>`, currently a single
@@ -122,7 +124,7 @@ fn first_tag_doc(tag: &TagGroup) -> Option<String> {
 fn emit_top_dispatch(out: &mut String, tags: &[&TagGroup]) {
     out.push_str("pub async fn dispatch_generated(\n");
     out.push_str("    resource: GeneratedResource,\n");
-    out.push_str("    client: &nifi_rust_client::dynamic::DynamicClient,\n");
+    out.push_str("    client: &nifi_rust_client::NifiClient,\n");
     out.push_str("    ctx: &crate::dry_run::CliCtx<'_>,\n");
     out.push_str(") -> Result<crate::output::CliOutput, crate::error::CliError> {\n");
     out.push_str("    match resource {\n");
@@ -185,7 +187,7 @@ fn emit_tag_code(out: &mut String, tag: &TagGroup, canonical: &HashMap<Canonical
     let dispatch_fn = format!("dispatch_{}", tag.module_name);
     out.push_str(&format!("async fn {dispatch_fn}(\n"));
     out.push_str(&format!("    command: {variant_base}Command,\n"));
-    out.push_str("    client: &nifi_rust_client::dynamic::DynamicClient,\n");
+    out.push_str("    client: &nifi_rust_client::NifiClient,\n");
     out.push_str("    ctx: &crate::dry_run::CliCtx<'_>,\n");
     out.push_str(") -> Result<crate::output::CliOutput, crate::error::CliError> {\n");
     out.push_str("    match command {\n");
@@ -230,16 +232,14 @@ fn emit_args_struct(out: &mut String, cmd: &CommandEntry<'_>) {
         if let Some(doc) = &qp.doc {
             out.push_str(&format!("    /// {}\n", escape_doc(doc)));
         }
-        let flag_name = qp.rust_name.replace('_', "-");
+        let attr = query_arg_attr(qp);
         let rust_type = cli_query_type(&qp.ty);
         let field = rust_ident(&qp.rust_name);
         if qp.required {
-            out.push_str(&format!(
-                "    #[arg(long = \"{flag_name}\")]\n    pub {field}: {rust_type},\n",
-            ));
+            out.push_str(&format!("    {attr}\n    pub {field}: {rust_type},\n"));
         } else {
             out.push_str(&format!(
-                "    #[arg(long = \"{flag_name}\")]\n    pub {field}: Option<{rust_type}>,\n",
+                "    {attr}\n    pub {field}: Option<{rust_type}>,\n"
             ));
         }
     }
@@ -287,7 +287,7 @@ fn emit_handler(
 
     out.push_str(&format!("async fn {handler_name}(\n"));
     out.push_str(&format!("    args: {},\n", cmd.args_name));
-    out.push_str("    client: &nifi_rust_client::dynamic::DynamicClient,\n");
+    out.push_str("    client: &nifi_rust_client::NifiClient,\n");
     out.push_str("    ctx: &crate::dry_run::CliCtx<'_>,\n");
     out.push_str(") -> Result<crate::output::CliOutput, crate::error::CliError> {\n");
 
@@ -301,7 +301,7 @@ fn emit_handler(
     {
         out.push_str("    let body_json = crate::body::resolve_body(args.body.as_deref(), args.body_file.as_deref())?;\n");
         out.push_str(&format!(
-            "    let body: nifi_rust_client::dynamic::types::{req_type} = serde_json::from_value(body_json.clone())\n"
+            "    let body: nifi_rust_client::types::{req_type} = serde_json::from_value(body_json.clone())\n"
         ));
         out.push_str("        .map_err(|e| crate::error::CliError::User(format!(\"invalid request body: {e}\")))?;\n");
     }
@@ -350,31 +350,17 @@ fn emit_handler(
         let field = rust_ident(&qp.rust_name);
         match &qp.ty {
             QueryParamType::Enum(_) => {
-                // Enum query params: parse CLI string into the enum type via serde.
+                // clap has already checked the value, see `query_arg_attr`.
                 let enum_type = qp
                     .enum_type_name
                     .as_deref()
                     .expect("Enum query param must have enum_type_name");
-                let parse_var = format!("parsed_{}", qp.rust_name);
-                if qp.required {
-                    out.push_str(&format!(
-                        "    let {parse_var}: nifi_rust_client::dynamic::types::{enum_type} = \
-                         serde_json::from_value(serde_json::Value::String(args.{field}.clone()))\n        \
-                         .map_err(|e| crate::error::CliError::User(format!(\"invalid value for --{}: {{e}}\", )))?;\n",
-                        qp.rust_name.replace('_', "-"),
-                    ));
-                    call_args.push(parse_var);
+                let enum_type = format!("nifi_rust_client::types::{enum_type}");
+                call_args.push(if qp.required {
+                    format!("{enum_type}::from(args.{field}.as_str())")
                 } else {
-                    out.push_str(&format!(
-                        "    let {parse_var}: Option<nifi_rust_client::dynamic::types::{enum_type}> = args.{field}\n        \
-                         .as_ref()\n        \
-                         .map(|s| serde_json::from_value(serde_json::Value::String(s.clone())))\n        \
-                         .transpose()\n        \
-                         .map_err(|e| crate::error::CliError::User(format!(\"invalid value for --{}: {{e}}\")))?;\n",
-                        qp.rust_name.replace('_', "-"),
-                    ));
-                    call_args.push(parse_var);
-                }
+                    format!("args.{field}.as_deref().map({enum_type}::from)")
+                });
             }
             QueryParamType::Str => {
                 if qp.required {
@@ -410,7 +396,7 @@ fn emit_handler(
 
     let args_str = call_args.join(", ");
 
-    // Use canonical fn_name (oldest version's name) to match the dynamic trait method name.
+    // Use canonical fn_name (oldest version's name) to match the method of the client.
     let key = canonical_key(&tag.tag, &ep.path, &ep.method);
     let method_name = canonical.get(&key).unwrap_or(&ep.fn_name);
 
@@ -436,6 +422,22 @@ fn emit_handler(
 
 fn handler_fn_name(module_name: &str, command_name: &str) -> String {
     format!("handle_{}_{}", module_name, command_name.replace('-', "_"))
+}
+
+/// The `#[arg]` attribute of a query param. An enum lists its values, so that clap
+/// shows them in the help and rejects others.
+fn query_arg_attr(qp: &QueryParam) -> String {
+    let flag_name = qp.rust_name.replace('_', "-");
+    match &qp.ty {
+        QueryParamType::Enum(values) => {
+            format!("#[arg(long = \"{flag_name}\", value_parser = {values:?})]")
+        }
+        QueryParamType::Str
+        | QueryParamType::Bool
+        | QueryParamType::I32
+        | QueryParamType::I64
+        | QueryParamType::F64 => format!("#[arg(long = \"{flag_name}\")]"),
+    }
 }
 
 fn cli_query_type(ty: &QueryParamType) -> &'static str {

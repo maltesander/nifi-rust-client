@@ -168,7 +168,8 @@ mod tests {
         // UnsupportedEndpoint's own Display is already clear; no hint.
         let e = CliError::Nifi(NifiError::UnsupportedEndpoint {
             endpoint: "POST /foo".to_string(),
-            version: "2.6.0".to_string(),
+            server_version: nifi_rust_client::Version::new(2, 6, 0),
+            available: "2.9 or newer".to_string(),
         });
         assert_eq!(e.hint(), None);
     }

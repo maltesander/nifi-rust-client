@@ -1,7 +1,7 @@
 //! `nifictl ops`: bulk state changes on a process group.
 
+use nifi_rust_client::NifiClient;
 use nifi_rust_client::bulk;
-use nifi_rust_client::dynamic::DynamicClient;
 use nifi_rust_client::wait::{
     self, ControllerServiceTargetState, ProcessGroupTargetState, WaitConfig,
 };
@@ -51,7 +51,7 @@ pub fn describe_wait(cmd: &OpsCommand) -> String {
 
 /// Send the state change. The caller has already asked for confirmation.
 pub async fn run(
-    client: &DynamicClient,
+    client: &NifiClient,
     cmd: &OpsCommand,
     ctx: &CliCtx<'_>,
 ) -> Result<CliOutput, CliError> {
@@ -71,33 +71,32 @@ pub async fn run(
     }
     match cmd {
         OpsCommand::StartPg { pg_id } => {
-            CliOutput::from_entity(&bulk::start_process_group_dynamic(client, pg_id).await?)
+            CliOutput::from_entity(&bulk::start_process_group(client, pg_id).await?)
         }
         OpsCommand::StopPg { pg_id } => {
-            CliOutput::from_entity(&bulk::stop_process_group_dynamic(client, pg_id).await?)
+            CliOutput::from_entity(&bulk::stop_process_group(client, pg_id).await?)
         }
-        OpsCommand::EnableServices { pg_id } => CliOutput::from_entity(
-            &bulk::enable_all_controller_services_dynamic(client, pg_id).await?,
-        ),
-        OpsCommand::DisableServices { pg_id } => CliOutput::from_entity(
-            &bulk::disable_all_controller_services_dynamic(client, pg_id).await?,
-        ),
+        OpsCommand::EnableServices { pg_id } => {
+            CliOutput::from_entity(&bulk::enable_all_controller_services(client, pg_id).await?)
+        }
+        OpsCommand::DisableServices { pg_id } => {
+            CliOutput::from_entity(&bulk::disable_all_controller_services(client, pg_id).await?)
+        }
     }
 }
 
 /// Poll until the state requested by `cmd` is reached.
 pub async fn wait_for_ops(
-    client: &DynamicClient,
+    client: &NifiClient,
     cmd: &OpsCommand,
     config: WaitConfig,
 ) -> Result<(), CliError> {
     use ControllerServiceTargetState::{Disabled, Enabled};
     use ProcessGroupTargetState::{Running, Stopped};
 
-    let group =
-        |pg_id, state| wait::process_group_state_dynamic(client, pg_id, state, config.clone());
+    let group = |pg_id, state| wait::process_group_state(client, pg_id, state, config.clone());
     let services = |pg_id, state| {
-        wait::process_group_controller_services_state_dynamic(client, pg_id, state, config.clone())
+        wait::process_group_controller_services_state(client, pg_id, state, config.clone())
     };
     match cmd {
         OpsCommand::StartPg { pg_id } => drop(group(pg_id, Running).await?),
@@ -113,7 +112,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::test_support::{ctx, dynamic_client_on};
+    use crate::test_support::{client_on, ctx};
     use wiremock::matchers::{body_partial_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -152,7 +151,7 @@ mod tests {
                 .expect(1)
                 .mount(&mock)
                 .await;
-            let client = dynamic_client_on(&mock).await;
+            let client = client_on(&mock).await;
             match run(&client, &cmd, &ctx(&mock.uri(), false)).await.unwrap() {
                 CliOutput::Single(v) => assert_eq!(v["state"], state),
                 other => panic!("expected Single, got {other:?}"),
@@ -168,7 +167,7 @@ mod tests {
             .expect(0)
             .mount(&mock)
             .await;
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         for (cmd, _) in all_commands() {
             let result = run(&client, &cmd, &ctx(&mock.uri(), true)).await.unwrap();
             assert!(matches!(result, CliOutput::Empty));
@@ -194,7 +193,7 @@ mod tests {
             })))
             .mount(&mock)
             .await;
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         let cmd = OpsCommand::StartPg {
             pg_id: "pg-1".to_string(),
         };
@@ -217,7 +216,7 @@ mod tests {
             })))
             .mount(&mock)
             .await;
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         let cmd = OpsCommand::DisableServices {
             pg_id: "pg-2".to_string(),
         };
@@ -236,7 +235,7 @@ mod tests {
             })))
             .mount(&mock)
             .await;
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         let cmd = OpsCommand::StartPg {
             pg_id: "pg-9".to_string(),
         };

@@ -5,9 +5,9 @@
 use std::io::Write;
 use std::path::Path;
 
+use nifi_rust_client::NifiClient;
 use nifi_rust_client::bulk;
-use nifi_rust_client::dynamic::DynamicClient;
-use nifi_rust_client::dynamic::types::{ProcessGroupImportEntity, RegisteredFlowSnapshot};
+use nifi_rust_client::types::{ProcessGroupImportEntity, RegisteredFlowSnapshot};
 use nifi_rust_client::wait::{self, ProcessGroupTargetState, WaitConfig};
 use serde_json::{Value, json};
 
@@ -19,7 +19,7 @@ use crate::output::CliOutput;
 ///
 /// `--dry-run` prints the GET URL and exits with `CliOutput::Empty`.
 pub async fn export(
-    client: &DynamicClient,
+    client: &NifiClient,
     pg_id: &str,
     output: Option<&Path>,
     include_referenced_services: bool,
@@ -68,7 +68,7 @@ pub async fn export(
 /// The new child's name is `name` if provided, else the file's stem.
 /// Changes nothing that exists, so there is no confirmation prompt.
 pub async fn import(
-    client: &DynamicClient,
+    client: &NifiClient,
     parent_pg_id: &str,
     file: &Path,
     name: Option<&str>,
@@ -144,7 +144,7 @@ pub fn replace_what(pg_id: &str) -> String {
 /// contents and start it again. The caller has already asked for
 /// confirmation.
 pub async fn replace(
-    client: &DynamicClient,
+    client: &NifiClient,
     pg_id: &str,
     file: &Path,
     stop_first: bool,
@@ -162,10 +162,9 @@ pub async fn replace(
         return replace_contents(client, pg_id, snapshot).await;
     }
 
-    bulk::stop_process_group_dynamic(client, pg_id).await?;
+    bulk::stop_process_group(client, pg_id).await?;
     let replaced = async {
-        wait::process_group_state_dynamic(client, pg_id, ProcessGroupTargetState::Stopped, wait)
-            .await?;
+        wait::process_group_state(client, pg_id, ProcessGroupTargetState::Stopped, wait).await?;
         replace_contents(client, pg_id, snapshot).await
     }
     .await
@@ -175,7 +174,7 @@ pub async fn replace(
              start it with 'nifictl ops start-pg {pg_id}'"
         );
     })?;
-    bulk::start_process_group_dynamic(client, pg_id)
+    bulk::start_process_group(client, pg_id)
         .await
         .inspect_err(|_| {
             eprintln!(
@@ -195,7 +194,7 @@ fn read_snapshot(file: &Path) -> Result<RegisteredFlowSnapshot, CliError> {
 
 /// Send the snapshot, using the group's current revision.
 async fn replace_contents(
-    client: &DynamicClient,
+    client: &NifiClient,
     pg_id: &str,
     snapshot: RegisteredFlowSnapshot,
 ) -> Result<CliOutput, CliError> {
@@ -207,10 +206,11 @@ async fn replace_contents(
     })?;
 
     // The type is `#[non_exhaustive]`, so it has no struct literal here.
-    let mut body = ProcessGroupImportEntity::default();
-    body.disconnected_node_acknowledged = Some(false);
-    body.process_group_revision = Some(revision);
-    body.versioned_flow_snapshot = Some(snapshot);
+    let body = ProcessGroupImportEntity {
+        disconnected_node_acknowledged: Some(false),
+        process_group_revision: Some(revision),
+        versioned_flow_snapshot: Some(snapshot),
+    };
     let entity = client
         .processgroups()
         .replace_process_group(pg_id, &body)
@@ -260,7 +260,7 @@ fn preview_replace(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{ctx, dynamic_client_on};
+    use crate::test_support::{client_on, ctx};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -275,7 +275,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         let base_url = mock.uri();
         let ctx = ctx(&base_url, false);
         let result = export(&client, "pg-1", None, false, false, &ctx)
@@ -299,7 +299,7 @@ mod tests {
             .await;
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("export.json");
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         let base_url = mock.uri();
         let ctx = ctx(&base_url, false);
         let result = export(&client, "pg-2", Some(&out), false, false, &ctx)
@@ -320,7 +320,7 @@ mod tests {
             .expect(0)
             .mount(&mock)
             .await;
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         let base_url = mock.uri();
         let ctx = ctx(&base_url, true);
         let result = export(&client, "pg-3", None, false, false, &ctx)
@@ -348,7 +348,7 @@ mod tests {
         let snap = dir.path().join("snap.json");
         std::fs::write(&snap, r#"{"flowContents": {"name": "x"}}"#).unwrap();
 
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         let base_url = mock.uri();
         let ctx = ctx(&base_url, false);
         let result = import(&client, "parent-1", &snap, Some("imported"), &ctx)
@@ -374,7 +374,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         let base_url = mock.uri();
         let ctx = ctx(&base_url, true);
         // A dry run must not read the file, so a missing one is fine.
@@ -414,7 +414,7 @@ mod tests {
         let snap = dir.path().join("snap.json");
         std::fs::write(&snap, r#"{"flowContents": {"name": "x"}}"#).unwrap();
 
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         let base_url = mock.uri();
         let ctx = ctx(&base_url, false);
         let result = replace(&client, "pg-1", &snap, false, WaitConfig::default(), &ctx)
@@ -452,7 +452,7 @@ mod tests {
         let snap = dir.path().join("snap.json");
         std::fs::write(&snap, r#"{}"#).unwrap();
 
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         let base_url = mock.uri();
         let ctx = ctx(&base_url, true);
         let result = replace(&client, "pg-2", &snap, false, WaitConfig::default(), &ctx)
@@ -514,7 +514,7 @@ mod tests {
         let snap = dir.path().join("snap.json");
         std::fs::write(&snap, r#"{"flowContents": {}}"#).unwrap();
 
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         let base_url = mock.uri();
         let ctx = ctx(&base_url, false);
         let result = replace(&client, "pg-1", &snap, true, WaitConfig::default(), &ctx)
@@ -573,7 +573,7 @@ mod tests {
         let snap = dir.path().join("snap.json");
         std::fs::write(&snap, r#"{"flowContents": {}}"#).unwrap();
 
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         let base_url = mock.uri();
         let ctx = ctx(&base_url, false);
         let err = replace(&client, "pg-2", &snap, true, WaitConfig::default(), &ctx)
@@ -598,7 +598,7 @@ mod tests {
         let snap = dir.path().join("snap.json");
         std::fs::write(&snap, r#"{}"#).unwrap();
 
-        let client = dynamic_client_on(&mock).await;
+        let client = client_on(&mock).await;
         let base_url = mock.uri();
         let ctx = ctx(&base_url, true);
         let result = replace(&client, "pg-3", &snap, true, WaitConfig::default(), &ctx)
