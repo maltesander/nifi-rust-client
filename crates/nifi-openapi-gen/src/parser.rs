@@ -10,6 +10,18 @@ pub struct ApiSpec {
     pub all_types: Vec<TypeDef>,
 }
 
+impl ApiSpec {
+    /// Find an endpoint, and the tag it belongs to, by method and path.
+    pub fn find_endpoint(&self, method: &HttpMethod, path: &str) -> Option<(&Endpoint, &TagGroup)> {
+        self.tags.iter().find_map(|tag| {
+            tag.endpoints
+                .iter()
+                .find(|ep| ep.method == *method && ep.path == path)
+                .map(|ep| (ep, tag))
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TagGroup {
     pub tag: String,
@@ -23,8 +35,13 @@ pub struct TagGroup {
 #[derive(Debug, Clone)]
 pub enum TypeKind {
     Dto,
-    Entity { field: String, inner: String }, // field name + inner DTO name
-    StringEnum(Vec<String>), // wire-value strings, e.g. ["KEEP_EXISTING", "REPLACE"]
+    /// JSON envelope: the name of its only field and the DTO inside it.
+    Entity {
+        field: String,
+        inner: String,
+    },
+    /// Wire values, for example `["KEEP_EXISTING", "REPLACE"]`.
+    StringEnum(Vec<String>),
 }
 
 #[derive(Debug, Clone)]

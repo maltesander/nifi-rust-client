@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 
-use super::common::{
-    build_accessor, default_path_param_value, default_required_query_param_value, find_endpoint,
-};
+use super::common::{build_accessor, default_path_param_value, default_required_query_param_value};
 use super::overrides::{EndpointBehavior, lookup_endpoint_override};
 use crate::diff::{EndpointSummary, VersionDiff};
 use crate::parser::{ApiSpec, Endpoint, HttpMethod};
@@ -61,7 +59,7 @@ pub fn emit_endpoint_availability_tests(
         };
 
         for added in &diff.endpoints.added {
-            let ep_info = find_endpoint(to_spec, &added.method, &added.path);
+            let ep_info = to_spec.find_endpoint(&added.method, &added.path);
             let (endpoint, tag_group) = match ep_info {
                 Some(info) => info,
                 None => continue,

@@ -1,21 +1,4 @@
-use crate::parser::{ApiSpec, Endpoint, HttpMethod, QueryParamType, TagGroup};
-
-/// Find an endpoint in the spec by HTTP method and path.
-/// Returns `(Endpoint, TagGroup)`.
-pub(super) fn find_endpoint<'a>(
-    spec: &'a ApiSpec,
-    method: &HttpMethod,
-    path: &str,
-) -> Option<(&'a Endpoint, &'a TagGroup)> {
-    for tag in &spec.tags {
-        for ep in &tag.endpoints {
-            if &ep.method == method && ep.path == path {
-                return Some((ep, tag));
-            }
-        }
-    }
-    None
-}
+use crate::parser::QueryParamType;
 
 /// Build the accessor for calling the API in dynamic mode.
 ///

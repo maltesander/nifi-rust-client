@@ -2,7 +2,6 @@ use std::collections::HashSet;
 
 use super::common::{
     build_accessor, capitalize_first, default_path_param_value, default_required_query_param_value,
-    find_endpoint,
 };
 use crate::diff::VersionDiff;
 use crate::parser::{ApiSpec, Endpoint};
@@ -48,7 +47,7 @@ pub fn emit_enum_coverage_tests(
                 }
 
                 // Look up the endpoint in the "to" spec.
-                let ep_info = find_endpoint(to_spec, &ep_change.method, &ep_change.path);
+                let ep_info = to_spec.find_endpoint(&ep_change.method, &ep_change.path);
                 let (endpoint, tag_group) = match ep_info {
                     Some(info) => info,
                     None => continue,

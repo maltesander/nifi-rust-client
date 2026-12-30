@@ -6,8 +6,8 @@
 //! carries a `reason` that the generator prints on every run, so accepted
 //! deviations stay visible.
 //!
-//! The table is keyed per rule + per location. There is no global
-//! "disable detector" hatch.
+//! Each entry covers one rule at one location. There is no way to disable the
+//! detector as a whole.
 
 use crate::non_additive_detector::NonAdditiveChange;
 use crate::parser::HttpMethod;
@@ -36,6 +36,31 @@ pub enum NonAdditiveOverride {
     EnumVariantRemoved {
         enum_name: String,
         variant: String,
+        reason: String,
+    },
+    TypeKindChanged {
+        type_name: String,
+        reason: String,
+    },
+    EndpointTagChanged {
+        method: HttpMethod,
+        path: String,
+        reason: String,
+    },
+    QueryParamRemoved {
+        method: HttpMethod,
+        path: String,
+        param: String,
+        reason: String,
+    },
+    RequestTypeChanged {
+        method: HttpMethod,
+        path: String,
+        reason: String,
+    },
+    ResponseTypeChanged {
+        method: HttpMethod,
+        path: String,
         reason: String,
     },
 }
@@ -68,7 +93,9 @@ impl NonAdditiveOverrides {
 
     /// Returns `true` if any override silences the given change.
     pub fn allows(&self, change: &NonAdditiveChange) -> bool {
-        self.entries.iter().any(|o| matches_change(o, change))
+        self.entries
+            .iter()
+            .any(|entry| *entry == change.to_override(entry.reason()))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &NonAdditiveOverride> {
@@ -77,13 +104,26 @@ impl NonAdditiveOverrides {
 }
 
 impl NonAdditiveOverride {
+    /// The entry as Rust source, ready to paste into
+    /// [`NonAdditiveOverrides::approved`].
+    pub(crate) fn as_source(&self) -> String {
+        format!("NonAdditiveOverride::{self:#?}")
+            .replace("method: ", "method: HttpMethod::")
+            .replace("\",\n", "\".to_string(),\n")
+    }
+
     pub fn reason(&self) -> &str {
         match self {
             Self::EndpointRemoved { reason, .. }
             | Self::TypeRemoved { reason, .. }
             | Self::FieldRemoved { reason, .. }
             | Self::FieldTypeChanged { reason, .. }
-            | Self::EnumVariantRemoved { reason, .. } => reason,
+            | Self::EnumVariantRemoved { reason, .. }
+            | Self::TypeKindChanged { reason, .. }
+            | Self::EndpointTagChanged { reason, .. }
+            | Self::QueryParamRemoved { reason, .. }
+            | Self::RequestTypeChanged { reason, .. }
+            | Self::ResponseTypeChanged { reason, .. } => reason,
         }
     }
 }
@@ -92,7 +132,7 @@ impl std::fmt::Display for NonAdditiveOverride {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EndpointRemoved { method, path, .. } => {
-                write!(f, "EndpointRemoved {method:?} {path}")
+                write!(f, "EndpointRemoved {} {path}", method.as_str())
             }
             Self::TypeRemoved { type_name, .. } => write!(f, "TypeRemoved {type_name}"),
             Self::FieldRemoved {
@@ -104,54 +144,22 @@ impl std::fmt::Display for NonAdditiveOverride {
             Self::EnumVariantRemoved {
                 enum_name, variant, ..
             } => write!(f, "EnumVariantRemoved {enum_name}.{variant}"),
+            Self::TypeKindChanged { type_name, .. } => write!(f, "TypeKindChanged {type_name}"),
+            Self::EndpointTagChanged { method, path, .. } => {
+                write!(f, "EndpointTagChanged {} {path}", method.as_str())
+            }
+            Self::QueryParamRemoved {
+                method,
+                path,
+                param,
+                ..
+            } => write!(f, "QueryParamRemoved {} {path} {param}", method.as_str()),
+            Self::RequestTypeChanged { method, path, .. } => {
+                write!(f, "RequestTypeChanged {} {path}", method.as_str())
+            }
+            Self::ResponseTypeChanged { method, path, .. } => {
+                write!(f, "ResponseTypeChanged {} {path}", method.as_str())
+            }
         }
-    }
-}
-
-fn matches_change(override_entry: &NonAdditiveOverride, change: &NonAdditiveChange) -> bool {
-    match (override_entry, change) {
-        (
-            NonAdditiveOverride::EndpointRemoved {
-                method: om,
-                path: op,
-                ..
-            },
-            NonAdditiveChange::EndpointRemoved { method, path, .. },
-        ) => om == method && op == path,
-        (
-            NonAdditiveOverride::TypeRemoved { type_name: ot, .. },
-            NonAdditiveChange::TypeRemoved { type_name, .. },
-        ) => ot == type_name,
-        (
-            NonAdditiveOverride::FieldRemoved {
-                type_name: ot,
-                field: of,
-                ..
-            },
-            NonAdditiveChange::FieldRemoved {
-                type_name, field, ..
-            },
-        ) => ot == type_name && of == field,
-        (
-            NonAdditiveOverride::FieldTypeChanged {
-                type_name: ot,
-                field: of,
-                ..
-            },
-            NonAdditiveChange::FieldTypeChanged {
-                type_name, field, ..
-            },
-        ) => ot == type_name && of == field,
-        (
-            NonAdditiveOverride::EnumVariantRemoved {
-                enum_name: oe,
-                variant: ov,
-                ..
-            },
-            NonAdditiveChange::EnumVariantRemoved {
-                enum_name, variant, ..
-            },
-        ) => oe == enum_name && ov == variant,
-        _ => false,
     }
 }
