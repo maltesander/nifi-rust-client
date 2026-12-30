@@ -1,7 +1,7 @@
 //! Dry-run support for nifictl.
 //!
 //! `CliCtx` is the per-invocation flag context shared by porcelain and
-//! generated handlers. [`print`] shows a request instead of sending it.
+//! generated handlers. [`print()`] shows a request instead of sending it.
 
 use std::io::{self, Write};
 
