@@ -17,7 +17,7 @@ use nifi_rust_client::wait::{
 };
 use nifi_rust_client::{NifiClientBuilder, NifiError};
 use serde_json::json;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn fast_config(timeout_ms: u64) -> WaitConfig {
@@ -765,6 +765,8 @@ async fn pg_controller_services_state_dynamic_reaches_disabled() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "controllerServices": [
                 { "component": { "state": "DISABLED", "validationStatus": "VALID" } },
@@ -778,6 +780,8 @@ async fn pg_controller_services_state_dynamic_reaches_disabled() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "controllerServices": [
                 { "component": { "state": "DISABLED", "validationStatus": "VALID" } },

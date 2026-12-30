@@ -107,6 +107,9 @@ pub async fn process_group_state(
 /// `target`.
 ///
 /// Fetches `GET /flow/process-groups/{id}/controller-services` on each tick.
+/// Services in the group and its descendant groups count, services inherited
+/// from parent groups do not.
+///
 /// For `Disabled`, every service must be `DISABLED`. For `Enabled`, every
 /// service must be `ENABLED`, or `DISABLED` with validation status `INVALID`
 /// (such a service cannot be enabled, so waiting for it would never end).
@@ -125,7 +128,7 @@ pub async fn process_group_controller_services_state(
     poll_until(
         &config,
         &op,
-        || api.get_controller_services_from_group(pg_id, None, None, None, None),
+        || api.get_controller_services_from_group(pg_id, Some(false), Some(true), None, None),
         |entity: &ControllerServicesEntity| {
             let mut services = entity.controller_services.iter().flatten();
             PollOutcome::ready_if(services.all(|service| {

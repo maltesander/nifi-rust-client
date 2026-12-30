@@ -7,7 +7,7 @@ use nifi_rust_client::wait::{
 };
 use nifi_rust_client::{NifiClientBuilder, NifiError};
 use serde_json::json;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn fast_config(timeout_ms: u64) -> WaitConfig {
@@ -1381,6 +1381,8 @@ async fn pg_controller_services_state_reaches_enabled() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(ResponseTemplate::new(200).set_body_json(cs_list(json!([
             cs("ENABLED", "VALID"),
             cs("ENABLING", "VALID")
@@ -1392,6 +1394,8 @@ async fn pg_controller_services_state_reaches_enabled() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(ResponseTemplate::new(200).set_body_json(cs_list(json!([
             cs("ENABLED", "VALID"),
             cs("ENABLED", "VALID")
@@ -1427,6 +1431,8 @@ async fn pg_controller_services_empty_list_is_settled() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(ResponseTemplate::new(200).set_body_json(cs_list(json!([]))))
         .mount(&mock_server)
         .await;
@@ -1457,6 +1463,8 @@ async fn pg_controller_services_enabled_ignores_invalid() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(ResponseTemplate::new(200).set_body_json(cs_list(json!([
             cs("ENABLED", "VALID"),
             cs("DISABLED", "INVALID")
@@ -1489,6 +1497,8 @@ async fn pg_controller_services_enabled_times_out_while_valid_disabled() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(cs_list(json!([cs("DISABLED", "VALID")]))),
         )
