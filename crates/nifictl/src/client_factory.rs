@@ -114,7 +114,10 @@ impl fmt::Debug for ResolvedAuth {
 /// beat the active context. Within one source a token beats a password.
 ///
 /// A password without a username uses the username of a password context.
+///
+/// Credentials stored in the context are only used if `url` is its server.
 fn resolve_auth(
+    url: &str,
     flags: Credentials,
     env: Credentials,
     context: Option<&Context>,
@@ -155,7 +158,23 @@ fn resolve_auth(
                 .to_string(),
         )
     })?;
-    resolve_auth_from_context(context)
+    let auth = resolve_auth_from_context(context);
+    // The user types the answer to a prompt for the server that it names.
+    let asks = matches!(
+        auth,
+        Ok(ResolvedAuth::Password {
+            password: PasswordSource::Prompt,
+            ..
+        })
+    );
+    if !asks && !context.is_for(url) {
+        return Err(CliError::User(format!(
+            "the credentials of context '{}' are for {} and are not sent to {url}; use a context \
+             for that server, or set NIFI_USERNAME and NIFI_PASSWORD, or NIFI_TOKEN",
+            context.name, context.url
+        )));
+    }
+    auth
 }
 
 /// Read the authentication method from a context.
@@ -224,10 +243,8 @@ impl Target {
         insecure: bool,
         context: Option<&Context>,
     ) -> Result<Self, CliError> {
-        let context_insecure = context.is_some_and(|c| {
-            let same = |url: &String| url.trim_end_matches('/') == c.url.trim_end_matches('/');
-            c.insecure && url.as_ref().is_none_or(same)
-        });
+        let context_insecure =
+            context.is_some_and(|c| c.insecure && url.as_ref().is_none_or(|url| c.is_for(url)));
         let url = url
             .or_else(|| context.map(|c| c.url.clone()))
             .ok_or_else(|| {
@@ -292,11 +309,14 @@ impl ResolvedParams {
                  from the config file"
             );
         }
+        let chain = context
+            .filter(|c| c.is_for(&target.url))
+            .and_then(|c| c.proxied_entities_chain.clone());
         Ok(Self {
+            auth: resolve_auth(&target.url, flags, env, context)?,
             target,
-            auth: resolve_auth(flags, env, context)?,
             ca_cert_path: context.and_then(|c| c.ca_cert_path.clone()),
-            proxied_entities_chain: context.and_then(|c| c.proxied_entities_chain.clone()),
+            proxied_entities_chain: chain,
         })
     }
 
@@ -350,8 +370,11 @@ impl ResolvedParams {
         let client = self.unauthenticated_client()?;
         client.set_token(token).await;
         match client.server_version().await {
-            // Not every user may read the version, but the token was accepted.
-            Ok(_) | Err(NifiError::Forbidden { .. }) => Ok(client),
+            // Not every user may read the version, and it may be unreadable, but the
+            // token was accepted.
+            Ok(_) | Err(NifiError::Forbidden { .. } | NifiError::InvalidServerVersion { .. }) => {
+                Ok(client)
+            }
             Err(rejected @ NifiError::Unauthorized { .. }) => {
                 let Ok(password) = password.obtain(username, &self.target.url) else {
                     return Err(rejected.into());
@@ -403,6 +426,8 @@ fn read_pem(setting: &str, path: &str) -> Result<Vec<u8>, CliError> {
 mod tests {
     use super::*;
 
+    const CTX_URL: &str = "https://from-ctx.example";
+
     fn creds(username: &str, password: &str, token: &str) -> Credentials {
         let opt = |s: &str| (!s.is_empty()).then(|| s.to_string());
         Credentials {
@@ -415,7 +440,7 @@ mod tests {
     fn context(auth: AuthConfig) -> Context {
         Context {
             name: "test".into(),
-            url: "https://from-ctx.example".into(),
+            url: CTX_URL.into(),
             insecure: true,
             auth,
             ca_cert_path: None,
@@ -507,7 +532,7 @@ mod tests {
         ];
         for (i, (flags, env, expected)) in cases.into_iter().enumerate() {
             assert_eq!(
-                resolve_auth(flags, env, Some(&ctx)).unwrap(),
+                resolve_auth(CTX_URL, flags, env, Some(&ctx)).unwrap(),
                 expected,
                 "case {i}"
             );
@@ -518,7 +543,7 @@ mod tests {
     fn a_named_context_beats_the_environment() {
         let auth = |flags, ctx: &Context| {
             let env = creds("e", "ep", "env").yield_to(ctx);
-            resolve_auth(flags, env, Some(ctx)).unwrap()
+            resolve_auth(CTX_URL, flags, env, Some(ctx)).unwrap()
         };
         let none = || creds("", "", "");
         let ctx = password_context();
@@ -544,9 +569,10 @@ mod tests {
         let ctx = context(AuthConfig::Mtls {
             client_identity_path: "id.pem".into(),
         });
-        let auth = resolve_auth(creds("", "p", ""), creds("", "", ""), Some(&ctx)).unwrap();
+        let auth =
+            resolve_auth(CTX_URL, creds("", "p", ""), creds("", "", ""), Some(&ctx)).unwrap();
         assert!(matches!(auth, ResolvedAuth::Mtls { .. }));
-        assert!(resolve_auth(creds("", "p", ""), creds("", "", ""), None).is_err());
+        assert!(resolve_auth(CTX_URL, creds("", "p", ""), creds("", "", ""), None).is_err());
     }
 
     #[test]

@@ -254,6 +254,34 @@ async fn cached_token_works_for_a_user_who_may_not_read_the_version() {
     assert_eq!(logins(&server).await, 1);
 }
 
+/// The server has accepted the token, and most commands do not need the version.
+#[tokio::test]
+async fn cached_token_works_if_the_version_cannot_be_read() {
+    let server = MockServer::start().await;
+    mount_login(&server, &jwt("admin")).await;
+    Mock::given(path("/nifi-api/flow/about"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "about": { "title": "NiFi", "version": "abc" }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(path("/nifi-api/processors/p"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "p" })))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = password_config(dir.path(), &server.uri(), "");
+    login(dir.path(), &config);
+
+    let output = nifictl_in(dir.path())
+        .arg("--config")
+        .arg(&config)
+        .args(["processors", "get-processor", "p"])
+        .output()
+        .unwrap();
+    assert_ok(&output);
+}
+
 // ── Responses that are not a named JSON type ───────────────────────────────
 
 #[tokio::test]
@@ -375,6 +403,63 @@ async fn cached_token_is_never_sent_to_another_url() {
         "token for the first server leaked to the second"
     );
     assert_eq!(logins(&second).await, 1);
+}
+
+/// The credentials of a context belong to the URL of that context.
+#[tokio::test]
+async fn context_credentials_are_never_sent_to_another_url() {
+    let auths = [
+        "type = \"password\"\nusername = \"admin\"\npassword_env = \"CTX_SECRET\"",
+        "type = \"token\"\ntoken_env = \"CTX_SECRET\"",
+    ];
+    for auth in auths {
+        for by_flag in [true, false] {
+            let other = nifi().await;
+            mount_login(&other, &jwt("admin")).await;
+            let home = tempfile::tempdir().unwrap();
+            let config = home.path().join("config.toml");
+            std::fs::write(
+                &config,
+                format!(
+                    "current_context = \"prod\"\n[[contexts]]\nname = \"prod\"\n\
+                     url = \"https://prod.invalid\"\nproxied_entities_chain = \"<admin>\"\n\
+                     [contexts.auth]\n{auth}\n"
+                ),
+            )
+            .unwrap();
+            let run = |token: Option<&str>| {
+                let mut cmd = nifictl_in(home.path());
+                cmd.env("CTX_SECRET", "secret").arg("--config").arg(&config);
+                if by_flag {
+                    cmd.args(["--url", &other.uri()]);
+                } else {
+                    cmd.env("NIFI_URL", other.uri());
+                }
+                if let Some(token) = token {
+                    cmd.env("NIFI_TOKEN", token);
+                }
+                cmd.args(["flow", "get-about-info"]).output().unwrap()
+            };
+
+            let output = run(None);
+            assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+            let message = stderr(&output);
+            assert!(message.contains("prod"), "{message}");
+            assert!(message.contains("https://prod.invalid"), "{message}");
+            assert!(other.received_requests().await.unwrap().is_empty());
+
+            // Credentials given for this call are fine.
+            assert_ok(&run(Some("other-token")));
+            assert!(saw_token(&other, "other-token").await);
+            let requests = other.received_requests().await.unwrap();
+            assert!(
+                requests
+                    .iter()
+                    .all(|r| !r.headers.contains_key("x-proxiedentitieschain")),
+                "the identity of the context leaked"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -1006,6 +1091,21 @@ fn dry_run_shows_percent_encoded_paths() {
     assert!(
         run(&[&policy[..], &["process-groups/ro ot"]].concat())
             .contains("/policies/read/process-groups/ro%20ot")
+    );
+}
+
+#[test]
+fn dry_run_fills_in_camel_case_path_parameters() {
+    let output = nifictl()
+        .args(["--url", "https://nifi", "--dry-run", "parameter-contexts"])
+        .args(["get-parameter-context-update", "ctx-1", "req-1"])
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    let printed = stdout(&output);
+    assert!(
+        printed.contains("/parameter-contexts/ctx-1/update-requests/req-1"),
+        "{printed}"
     );
 }
 

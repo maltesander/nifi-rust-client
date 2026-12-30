@@ -62,7 +62,9 @@ component.state = Some("STOPPED".into());
 - They have a new variant `Unknown(String)` for values this client does not know. A `match` needs a
   `_` arm, because new NiFi versions add values.
 - They are not `Copy` any more. Use `.clone()` or borrow them.
-- They have no `Default`. Leave the field `None` or name a value.
+- They have no `Default`. Leave the field `None` or name a value. The exceptions are
+  `ConnectableDtoType`, `ConnectionEntitySourceType` and `ConnectionEntityDestinationType`, whose
+  fields are required. Always set them, because the default is an empty text that NiFi rejects.
 - `NifiError::UnsupportedEnumVariant` is gone. The server checks values that it does not know.
 
 **Structs** are no longer `#[non_exhaustive]` in dynamic mode, so you can write literals. End them
@@ -70,12 +72,18 @@ with `..Default::default()` and patterns with `..`. Otherwise your code stops co
 NiFi version, or a feature that another crate enables, adds a field. Clippy now suggests literals
 (`field_reassign_with_default`) where you assign the fields one by one.
 
+**Arguments.** A method now has the parameters of all versions. If you used an older version in static
+mode, `get_flow_metrics` and `export_process_group` can have one more, for which you can pass `None`. In dynamic mode, the two `DELETE` methods for `/data-transfer` transactions lost their body.
+
 **Errors.** `UnsupportedEndpoint` and `UnsupportedQueryParam` have the fields `server_version` and
 `available` instead of `version`, `detected_version` and `supported_in`. `InvalidServerVersion` is
 new.
 
 ### nifictl
 
+- **The credentials of a context are only sent to the `url` of that context.** With `--url` or
+  `NIFI_URL` for another server, the command fails unless you pass credentials for that server.
+  Before, that server got the password or token of the context.
 - **`version_strategy`** in a context has no effect and causes a warning. Delete the line.
 - **Invalid enum values** in flags are found before anything else. The exit code is 2 instead of 1,
   and `--help` lists the possible values.

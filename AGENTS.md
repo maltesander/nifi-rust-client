@@ -13,7 +13,7 @@ crates/nifi-openapi-gen/   Generator. Runs from build.rs of the other crates.
   src/emit/                Rust code emitters. client/ writes the API of the client.
   src/docs/, src/repo/     Update READMEs, Cargo features and other files in the repo
 crates/nifi-rust-client/   Library. client.rs, builder.rs, error.rs, wait.rs etc. are hand-written.
-crates/nifictl/            CLI, with the API of the newest NiFi version
+crates/nifictl/            CLI, with the API of all supported NiFi versions
 tests/                     Integration tests against a real NiFi (Docker, not published)
 release/                   Steps that `cargo release` runs, and the SBOM script
 ```
@@ -61,7 +61,8 @@ One client is generated from the merged specs of all versions.
   `require_query_param`, which read `server_version()` once. All others send no extra request.
 - Removed API stays, with "Removed in NiFi x.y.z" and a second bound in its `VersionRange`.
 - Only major and minor are compared.
-- Enums keep unknown values in `Unknown(String)`. Do not add a `Default` to them.
+- Enums keep unknown values in `Unknown(String)`. Only enums of required fields have a
+  `Default`, because structs need it.
 - "Latest" means highest by semver. `2.10.0` sorts before `2.6.0` as a string, which has caused bugs.
 
 ## Client rules
@@ -108,7 +109,8 @@ whether the change is safe for old and new servers.
   generated resource. The test `help_lists_all_generated_resources` catches a missing one.
 - Global flags apply to every subcommand, so a subcommand cannot define its own `--output`. Use
   `--output-file`.
-- The cached token belongs to one URL and username and must never be sent anywhere else.
+- The cached token belongs to one URL and username, and the credentials in a context belong to its
+  URL. Never send them anywhere else.
 - Flags beat environment variables, which beat the active context. A context named with `--context`
   beats the variables, so that they never reach another server.
 - `--dry-run` sends nothing, for `GET` as well. Check all input before the first write.

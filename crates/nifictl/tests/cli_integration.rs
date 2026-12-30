@@ -713,8 +713,7 @@ async fn hint_fires_on_401() {
         .mount(&mock)
         .await;
 
-    // status uses an existing token (we provide --token). build_client's
-    // token path calls detect_version() which hits GET /flow/about.
+    // `status` reads the version with the token from the command line.
     let output = nifictl()
         .args(["--url", &mock.uri(), "--token", "dummy", "status"])
         .output()

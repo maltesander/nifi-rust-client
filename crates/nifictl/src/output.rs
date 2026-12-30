@@ -72,6 +72,31 @@ pub fn printable(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// `value` as JSON text without raw control characters.
+///
+/// JSON itself allows U+007F to U+009F, but some terminals act on them. They can
+/// only be inside of strings, where the escaped form means the same.
+pub fn json_text(value: &Value, pretty: bool) -> io::Result<String> {
+    let text = if pretty {
+        serde_json::to_string_pretty(value)?
+    } else {
+        serde_json::to_string(value)?
+    };
+    let raw = |c: char| ('\u{7f}'..='\u{9f}').contains(&c);
+    if !text.contains(raw) {
+        return Ok(text);
+    }
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if raw(c) {
+            escaped.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            escaped.push(c);
+        }
+    }
+    Ok(escaped)
+}
+
 /// Write `output` to `writer`.
 pub fn render(
     output: &CliOutput,
@@ -89,14 +114,8 @@ pub fn render(
         CliOutput::Single(value) => value,
     };
     match format {
-        ResolvedFormat::Json => {
-            serde_json::to_writer_pretty(&mut *writer, value)?;
-            writeln!(writer)
-        }
-        ResolvedFormat::JsonCompact => {
-            serde_json::to_writer(&mut *writer, value)?;
-            writeln!(writer)
-        }
+        ResolvedFormat::Json => writeln!(writer, "{}", json_text(value, true)?),
+        ResolvedFormat::JsonCompact => writeln!(writer, "{}", json_text(value, false)?),
         ResolvedFormat::Yaml => {
             let s = serde_norway::to_string(value).map_err(io::Error::other)?;
             write!(writer, "{s}")
@@ -128,6 +147,24 @@ mod tests {
             b"{\"id\":\"abc\"}\n"
         );
         assert_eq!(rendered(&output, ResolvedFormat::Yaml), b"id: abc\n");
+    }
+
+    /// U+009B starts an escape sequence like ESC does, and JSON allows it.
+    #[test]
+    fn json_escapes_control_characters() {
+        let value = json!({ "a": ["x\u{9b}2J\u{7f}\u{1b}é\n"] });
+        for format in [
+            ResolvedFormat::Json,
+            ResolvedFormat::JsonCompact,
+            ResolvedFormat::Table,
+        ] {
+            let text = String::from_utf8(rendered(&CliOutput::Single(value.clone()), format));
+            let text = text.unwrap();
+            assert!(!text.contains(['\u{9b}', '\u{7f}', '\u{1b}']), "{text:?}");
+            assert!(text.contains("\\u009b2J\\u007f\\u001bé\\n"), "{text:?}");
+        }
+        let json = rendered(&CliOutput::Single(value.clone()), ResolvedFormat::Json);
+        assert_eq!(serde_json::from_slice::<Value>(&json).unwrap(), value);
     }
 
     #[test]

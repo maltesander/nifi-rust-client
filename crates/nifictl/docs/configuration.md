@@ -40,9 +40,13 @@ accepts them and prints a warning.
 
 | Field | Meaning |
 |-------|---------|
-| `insecure` | Skip TLS verification (development only). Does not apply if `--url` or `NIFI_URL` names another server. |
+| `insecure` | Skip TLS verification (development only). Does not apply to another server, see below. |
 | `ca_cert_path` | Extra CA certificate in PEM format |
 | `proxied_entities_chain` | Value for the `X-ProxiedEntitiesChain` header |
+
+A context belongs to its `url`. If `--url` or `NIFI_URL` names another server, `insecure`,
+`proxied_entities_chain` and the stored password, token or certificate of the context are not used.
+Pass credentials for that server, or add a context for it.
 
 ## Context management
 

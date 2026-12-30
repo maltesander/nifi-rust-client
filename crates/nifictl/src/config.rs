@@ -27,6 +27,13 @@ pub struct Context {
     pub auth: AuthConfig,
 }
 
+impl Context {
+    /// Whether `url` is the server of this context.
+    pub fn is_for(&self, url: &str) -> bool {
+        url.trim_end_matches('/') == self.url.trim_end_matches('/')
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum AuthConfig {

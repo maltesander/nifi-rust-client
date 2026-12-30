@@ -47,6 +47,15 @@ target, NiFi returns an error. Create them first with `nifictl parameter-context
 #### Example: copy a flow from dev to prod
 
 ```bash
+# 1. Export from the source environment
+nifictl --context dev flow export "$PG_ID" --output-file flow.json
+
+# 2a. Create a new process group on the target
+nifictl --context prod flow import "$TARGET_PARENT_ID" flow.json --name imported
+
+# 2b. Or replace an existing group, stopping it first
+nifictl --context prod flow replace "$TARGET_PG_ID" flow.json --stop-first --yes
+```
 
 ## Waiting
 
@@ -99,7 +108,7 @@ Some commands prompt before acting:
 
 | Command | Prompt |
 |---------|--------|
-| Any `<resource> delete-*` generated command | `About to delete <Resource> resource 'id=...'. Continue? [y/N]:` |
+| Every resource command that sends a `DELETE` request: `delete-*`, `remove-*` and some others such as `terminate-processor` | `About to delete <Resource> resource 'id=...'. Continue? [y/N]:` |
 | `ops stop-pg <pg-id>` | `About to stop all processors in process group '<pg-id>'. Continue? [y/N]:` |
 | `ops disable-services <pg-id>` | `About to disable all controller services in process group '<pg-id>'. Continue? [y/N]:` |
 | `flow replace <pg-id> <file>` | `About to replace contents of process group '<pg-id>'. Continue? [y/N]:` |

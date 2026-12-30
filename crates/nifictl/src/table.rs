@@ -4,7 +4,7 @@ use comfy_table::presets::{ASCII_BORDERS_ONLY_CONDENSED, UTF8_FULL_CONDENSED};
 use comfy_table::{Table, TableStyle};
 use serde_json::Value;
 
-use crate::output::printable;
+use crate::output::{json_text, printable};
 
 /// Pick the table style.
 ///
@@ -22,26 +22,25 @@ fn preset() -> TableStyle {
 }
 
 /// Format a JSON value for a table cell.
-fn format_value(v: &Value) -> String {
-    match v {
+fn format_value(v: &Value) -> io::Result<String> {
+    Ok(match v {
         Value::String(s) => printable(s).into_owned(),
         Value::Null => "-".to_string(),
-        other => other.to_string(),
-    }
+        other => json_text(other, false)?,
+    })
 }
 
 /// Render an object as a table of fields and values, and anything else as
 /// pretty-printed JSON.
 pub fn render(val: &Value, writer: &mut dyn Write) -> io::Result<()> {
     let Value::Object(map) = val else {
-        let s = serde_json::to_string_pretty(val)?;
-        return writeln!(writer, "{s}");
+        return writeln!(writer, "{}", json_text(val, true)?);
     };
     let mut table = Table::new();
     table.load_style(preset());
     table.set_header(["Field", "Value"]);
     for (key, value) in map {
-        table.add_row([printable(key).as_ref(), &format_value(value)]);
+        table.add_row([printable(key).as_ref(), &format_value(value)?]);
     }
     writeln!(writer, "{table}")
 }
