@@ -1088,8 +1088,21 @@ fn emit_dispatch_dynamic(
                 ep.fn_name, ep.path
             );
         }
+        let (helper, body_args) = match (&ep.method, request_kind) {
+            (HttpMethod::Get, _) => ("get_text", ""),
+            (HttpMethod::Post, Some(RequestBodyKind::Json)) => ("post_returning_text", ", body"),
+            (HttpMethod::Post, Some(RequestBodyKind::OctetStream)) => {
+                ("post_octet_stream_returning_text", ", data.into()")
+            }
+            (method, body) => panic!(
+                "text response not implemented for {} {} with body {body:?}. \
+                 Add a helper to client.rs and an arm here that delegates to it.",
+                method.as_str(),
+                ep.path
+            ),
+        };
         out.push_str(&format!(
-            "        self.client.inner().get_text({path_arg}, {header_arg}).await\n"
+            "        self.client.inner().{helper}({path_arg}, {header_arg}{body_args}).await\n"
         ));
         return;
     }

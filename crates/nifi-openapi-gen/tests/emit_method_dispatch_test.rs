@@ -503,3 +503,30 @@ fn dynamic_mode_post_void_with_json_body_uses_post_void() {
         "dynamic JSON body uses crate::dynamic::types::; got:\n{out}"
     );
 }
+
+/// Static and dynamic mode must pick the same HTTP helper for POST endpoints
+/// that return text. A plain `get_text` would send GET and drop the body.
+#[test]
+fn post_returning_text_uses_a_post_helper_in_both_modes() {
+    for (body, helper) in [
+        (RequestBodyKind::Json, "post_returning_text("),
+        (
+            RequestBodyKind::OctetStream,
+            "post_octet_stream_returning_text(",
+        ),
+    ] {
+        let mut ep = fixture(
+            HttpMethod::Post,
+            "/foo",
+            "send_foo",
+            Some(body),
+            ResponseBodyKind::Text,
+        );
+        ep.request_type = (body == RequestBodyKind::Json).then(|| "FooEntity".to_string());
+
+        for out in [emit_static(&ep), emit_dynamic(&ep, "SendFoo")] {
+            assert!(out.contains(helper), "expected {helper}; got:\n{out}");
+            assert!(!out.contains("get_text"), "must not send GET; got:\n{out}");
+        }
+    }
+}
