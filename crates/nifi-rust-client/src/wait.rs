@@ -4,11 +4,7 @@
 //! Each helper polls one resource until a condition is met, or until
 //! [`WaitConfig::timeout`] elapses (then it returns [`NifiError::Timeout`]).
 //!
-//! In static mode the helpers take a [`NifiClient`](crate::NifiClient). With the
-//! `dynamic` feature they take a `DynamicClient` and have a `_dynamic` suffix.
-//!
 //! ```no_run
-//! # #[cfg(not(feature = "dynamic"))]
 //! # async fn example(client: nifi_rust_client::NifiClient) -> Result<(), nifi_rust_client::NifiError> {
 //! use std::time::Duration;
 //! use nifi_rust_client::wait::{self, ProcessorTargetState, WaitConfig};
@@ -55,7 +51,6 @@ const STATUS_OPERATION_FAILED: u16 = StatusCode::INTERNAL_SERVER_ERROR.as_u16();
 
 mod helpers;
 
-#[cfg(not(feature = "dynamic"))]
 pub use helpers::{
     controller_service_state, controller_service_verify_config, empty_all_connections,
     flow_analysis_rule_verify_config, flowfile_drop, flowfile_listing, parameter_context_update,
@@ -63,26 +58,6 @@ pub use helpers::{
     parameter_provider_verify_config, process_group_controller_services_state, process_group_state,
     processor_state, processor_verify_config, provenance_lineage, provenance_query,
     reporting_task_verify_config, versioned_flow_revert, versioned_flow_update,
-};
-
-#[cfg(feature = "dynamic")]
-pub use helpers::{
-    controller_service_state as controller_service_state_dynamic,
-    controller_service_verify_config as controller_service_verify_config_dynamic,
-    empty_all_connections as empty_all_connections_dynamic,
-    flow_analysis_rule_verify_config as flow_analysis_rule_verify_config_dynamic,
-    flowfile_drop as flowfile_drop_dynamic, flowfile_listing as flowfile_listing_dynamic,
-    parameter_context_update as parameter_context_update_dynamic,
-    parameter_context_validation as parameter_context_validation_dynamic,
-    parameter_provider_apply_parameters as parameter_provider_apply_parameters_dynamic,
-    parameter_provider_verify_config as parameter_provider_verify_config_dynamic,
-    process_group_controller_services_state as process_group_controller_services_state_dynamic,
-    process_group_state as process_group_state_dynamic, processor_state as processor_state_dynamic,
-    processor_verify_config as processor_verify_config_dynamic,
-    provenance_lineage as provenance_lineage_dynamic, provenance_query as provenance_query_dynamic,
-    reporting_task_verify_config as reporting_task_verify_config_dynamic,
-    versioned_flow_revert as versioned_flow_revert_dynamic,
-    versioned_flow_update as versioned_flow_update_dynamic,
 };
 
 // ── Configuration ──────────────────────────────────────────────────────────
@@ -137,7 +112,7 @@ pub enum ProcessorTargetState {
 impl ProcessorTargetState {
     /// The server wire value (e.g. `"RUNNING"`).
     pub(crate) fn wire_value(&self) -> &'static str {
-        use crate::mode::types::ProcessorDtoState;
+        use crate::types::ProcessorDtoState;
 
         match self {
             Self::Running => ProcessorDtoState::Running.as_str(),
@@ -162,7 +137,7 @@ pub enum ControllerServiceTargetState {
 impl ControllerServiceTargetState {
     /// The server wire value (e.g. `"ENABLED"`).
     pub(crate) fn wire_value(&self) -> &'static str {
-        use crate::mode::types::ControllerServiceDtoState;
+        use crate::types::ControllerServiceDtoState;
 
         match self {
             Self::Enabled => ControllerServiceDtoState::Enabled.as_str(),
@@ -315,7 +290,7 @@ mod tests {
     #[test]
     fn helper_futures_are_send() {
         fn assert_send<T: Send>(_: T) {}
-        fn check(client: &crate::mode::Client) {
+        fn check(client: &crate::NifiClient) {
             let config = WaitConfig::default;
             assert_send(helpers::flowfile_drop(client, "q", "r", config()));
             assert_send(helpers::processor_state(

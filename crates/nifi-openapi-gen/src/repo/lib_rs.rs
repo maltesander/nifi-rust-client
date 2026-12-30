@@ -12,7 +12,7 @@ pub fn emit_lib_rs_feature_flags(layout: &RepoLayout, versions: &[&str]) -> Vec<
     // No trailing newline here: `replace_between_markers` adds one, which puts
     // the end marker directly on the line after the table row.
     let content = format!(
-        "//! | {features_list} | Compile against one NiFi version. The latest version is the default. |"
+        "//! | {features_list} | All API up to this NiFi version. The latest version is the default. |"
     );
     vec![FileEdit::ReplaceBlock {
         path: layout.client_lib_rs.clone(),

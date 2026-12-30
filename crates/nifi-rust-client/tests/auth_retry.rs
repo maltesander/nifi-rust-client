@@ -1,5 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
-
 mod common;
 
 use nifi_rust_client::config::auth::PasswordAuth;

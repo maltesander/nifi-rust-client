@@ -1,6 +1,5 @@
-#![cfg(not(feature = "dynamic"))]
 // Added in NiFi 2.7.2.
-#![cfg(not(feature = "nifi-2-6-0"))]
+#![cfg(feature = "nifi-2-7-2")]
 mod common;
 
 use nifi_rust_client::NifiError;
@@ -12,6 +11,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 #[tokio::test]
 async fn get_parameter_provider_returns_id_and_name() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("GET"))
         .and(path("/nifi-api/parameter-providers/pp-1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -46,6 +46,7 @@ async fn get_parameter_provider_returns_id_and_name() {
 #[tokio::test]
 async fn update_parameter_provider_sends_body_and_returns_entity() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("PUT"))
         .and(path("/nifi-api/parameter-providers/pp-1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -77,6 +78,7 @@ async fn update_parameter_provider_sends_body_and_returns_entity() {
 #[tokio::test]
 async fn remove_parameter_provider_returns_entity() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("DELETE"))
         .and(path("/nifi-api/parameter-providers/pp-1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -103,6 +105,7 @@ async fn remove_parameter_provider_returns_entity() {
 #[tokio::test]
 async fn remove_parameter_provider_returns_409_when_conflict() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("DELETE"))
         .and(path("/nifi-api/parameter-providers/pp-1"))
         .respond_with(
@@ -128,6 +131,7 @@ async fn remove_parameter_provider_returns_409_when_conflict() {
 #[tokio::test]
 async fn get_parameter_provider_references_returns_entity() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("GET"))
         .and(path("/nifi-api/parameter-providers/pp-1/references"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -158,6 +162,7 @@ async fn get_parameter_provider_references_returns_entity() {
 #[tokio::test]
 async fn get_state_returns_component_state() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("GET"))
         .and(path("/nifi-api/parameter-providers/pp-1/state"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -182,6 +187,7 @@ async fn get_state_returns_component_state() {
 #[tokio::test]
 async fn clear_state_returns_component_state() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path(
             "/nifi-api/parameter-providers/pp-1/state/clear-requests",
@@ -212,6 +218,7 @@ async fn clear_state_returns_component_state() {
 #[tokio::test]
 async fn get_property_descriptor_returns_display_name() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("GET"))
         .and(path("/nifi-api/parameter-providers/pp-1/descriptors"))
         .and(query_param("propertyName", "Directory"))
@@ -245,6 +252,7 @@ async fn get_property_descriptor_returns_display_name() {
 #[tokio::test]
 async fn analyze_configuration_returns_dto() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path("/nifi-api/parameter-providers/pp-1/config/analysis"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -273,6 +281,7 @@ async fn analyze_configuration_returns_dto() {
 #[tokio::test]
 async fn submit_config_verification_request_returns_dto() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path(
             "/nifi-api/parameter-providers/pp-1/config/verification-requests",
@@ -304,6 +313,7 @@ async fn submit_config_verification_request_returns_dto() {
 #[tokio::test]
 async fn get_verification_request_returns_dto() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("GET"))
         .and(path(
             "/nifi-api/parameter-providers/pp-1/config/verification-requests/vr-1",
@@ -335,6 +345,7 @@ async fn get_verification_request_returns_dto() {
 #[tokio::test]
 async fn delete_verification_request_returns_dto() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("DELETE"))
         .and(path(
             "/nifi-api/parameter-providers/pp-1/config/verification-requests/vr-1",
@@ -366,6 +377,7 @@ async fn delete_verification_request_returns_dto() {
 #[tokio::test]
 async fn fetch_parameters_returns_entity() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path(
             "/nifi-api/parameter-providers/pp-1/parameters/fetch-requests",
@@ -399,6 +411,7 @@ async fn fetch_parameters_returns_entity() {
 #[tokio::test]
 async fn submit_apply_parameters_returns_dto() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path(
             "/nifi-api/parameter-providers/pp-1/apply-parameters-requests",
@@ -432,6 +445,7 @@ async fn submit_apply_parameters_returns_dto() {
 #[tokio::test]
 async fn get_apply_parameters_request_returns_dto() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("GET"))
         .and(path(
             "/nifi-api/parameter-providers/pp-1/apply-parameters-requests/apr-1",
@@ -464,6 +478,7 @@ async fn get_apply_parameters_request_returns_dto() {
 #[tokio::test]
 async fn delete_apply_parameters_request_returns_dto() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("DELETE"))
         .and(path(
             "/nifi-api/parameter-providers/pp-1/apply-parameters-requests/apr-1",
@@ -495,6 +510,7 @@ async fn delete_apply_parameters_request_returns_dto() {
 #[tokio::test]
 async fn clear_bulletins_returns_result_entity() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path(
             "/nifi-api/parameter-providers/pp-1/bulletins/clear-requests",
@@ -524,6 +540,7 @@ async fn clear_bulletins_returns_result_entity() {
 #[tokio::test]
 async fn create_parameter_provider_returns_entity() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path("/nifi-api/controller/parameter-providers"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -559,6 +576,7 @@ async fn create_parameter_provider_returns_entity() {
 #[tokio::test]
 async fn controller_clear_parameter_provider_bulletins_returns_result() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path(
             "/nifi-api/controller/parameter-providers/pp-1/bulletins/clear-requests",
@@ -588,6 +606,7 @@ async fn controller_clear_parameter_provider_bulletins_returns_result() {
 #[tokio::test]
 async fn flow_get_parameter_providers_returns_list() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/parameter-providers"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({

@@ -1,4 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
 #![allow(clippy::panic)]
 
 use nifi_rust_client::config::auth::{EnvPasswordAuth, PasswordAuth, StaticTokenAuth};

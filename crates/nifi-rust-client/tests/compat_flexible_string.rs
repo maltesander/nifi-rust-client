@@ -6,36 +6,15 @@
 //! `string + format: date-time`. Earlier versions return a formatted
 //! string. Both shapes must deserialize through the generated DTO.
 
-#![cfg(feature = "dynamic")]
-
 mod common;
 
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-#[allow(clippy::unwrap_used)]
-async fn dynamic_client_on(
-    mock: &MockServer,
-    version: &str,
-) -> nifi_rust_client::dynamic::DynamicClient {
-    Mock::given(method("GET"))
-        .and(path("/nifi-api/flow/about"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "about": { "title": "NiFi", "version": version }
-        })))
-        .mount(mock)
-        .await;
-
-    let client = common::client(mock);
-    nifi_rust_client::dynamic::DynamicClient::from_client(client)
-        .await
-        .unwrap()
-}
-
 #[tokio::test]
 async fn status_snapshot_timestamp_accepts_integer_wire_shape() {
     let mock = MockServer::start().await;
-    let dynamic = dynamic_client_on(&mock, "2.9.0").await;
+    let client = common::client(&mock);
 
     let processor_id = "d443858d-019d-1000-ffff-ffffc5e26250";
 
@@ -57,7 +36,7 @@ async fn status_snapshot_timestamp_accepts_integer_wire_shape() {
         .mount(&mock)
         .await;
 
-    let history = dynamic
+    let history = client
         .flow()
         .get_processor_status_history(processor_id)
         .await
@@ -80,7 +59,7 @@ async fn status_snapshot_timestamp_accepts_integer_wire_shape() {
 #[tokio::test]
 async fn status_snapshot_timestamp_accepts_string_wire_shape() {
     let mock = MockServer::start().await;
-    let dynamic = dynamic_client_on(&mock, "2.6.0").await;
+    let client = common::client(&mock);
 
     let processor_id = "abc";
 
@@ -98,7 +77,7 @@ async fn status_snapshot_timestamp_accepts_string_wire_shape() {
         .mount(&mock)
         .await;
 
-    let history = dynamic
+    let history = client
         .flow()
         .get_processor_status_history(processor_id)
         .await

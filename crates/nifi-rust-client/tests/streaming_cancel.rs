@@ -1,5 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
-
 mod common;
 
 use futures_util::StreamExt;

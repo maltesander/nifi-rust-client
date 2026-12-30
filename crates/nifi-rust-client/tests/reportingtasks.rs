@@ -1,4 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
 mod common;
 
 use wiremock::matchers::{method, path};
@@ -37,10 +36,11 @@ async fn get_reporting_task_returns_name_and_type() {
 // ── clear_bulletins ───────────────────────────────────────────────────────────
 // Added in NiFi 2.7.2.
 
-#[cfg(not(feature = "nifi-2-6-0"))]
+#[cfg(feature = "nifi-2-7-2")]
 #[tokio::test]
 async fn clear_reporting_task_bulletins_returns_cleared_count() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path(
             "/nifi-api/reporting-tasks/some-id/bulletins/clear-requests",

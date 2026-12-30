@@ -1,18 +1,19 @@
-//! Dynamic client with automatic version detection.
+//! Minimal "hello NiFi" example.
 //!
-//! Builds a dynamic client that detects the NiFi version at runtime via
-//! `/flow/about` and dispatches API calls to the matching generated code.
-//! Uses `VersionResolutionStrategy::Closest` so the client tolerates small
-//! version drift from the supported set.
+//! Builds a client, logs in with single-user credentials, and prints
+//! the server's `About` information. Reads configuration from environment:
 //!
-//! This example requires the `dynamic` feature:
+//! - `NIFI_URL` (default: `https://localhost:8443`)
+//! - `NIFI_USERNAME` (default: `admin`)
+//! - `NIFI_PASSWORD` (default: `adminpassword123`)
+//!
+//! Run with:
 //!
 //! ```bash
-//! cargo run --example dynamic_autodetect --features dynamic
+//! cargo run --example basic
 //! ```
 
 use nifi_rust_client::NifiClientBuilder;
-use nifi_rust_client::dynamic::VersionResolutionStrategy;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -29,18 +30,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let client = NifiClientBuilder::new(&url)?
         .danger_accept_invalid_certs(true)
-        .version_strategy(VersionResolutionStrategy::Closest)
-        .build_dynamic()?;
+        .build()?;
 
-    // login() authenticates AND triggers version detection.
     client.login(&user, &pass).await?;
 
-    if let Some(version) = client.detected_version() {
-        println!("Detected NiFi version: {version}");
-    }
-
     let about = client.flow().get_about_info().await?;
-    println!("Server title: {:?}", about.title);
+    println!("Connected to NiFi:");
+    println!("  version:  {:?}", about.version);
+    println!("  title:    {:?}", about.title);
+    println!("  timezone: {:?}", about.timezone);
+
+    // The version as a type that can be compared.
+    let version = client.server_version().await?;
+    println!(
+        "  NiFi 2.9 or newer: {}",
+        (version.major, version.minor) >= (2, 9)
+    );
 
     Ok(())
 }

@@ -1,4 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
 #![allow(clippy::panic)]
 mod common;
 

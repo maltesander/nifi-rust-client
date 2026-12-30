@@ -15,7 +15,7 @@ release = false
 nifi-openapi-gen = { path = "../crates/nifi-openapi-gen" }
 
 [dev-dependencies]
-nifi-rust-client = { workspace = true, default-features = false }
+nifi-rust-client = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
 
@@ -23,15 +23,3 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time
 panic = "warn"
 unwrap_in_result = "deny"
 unwrap_used = "deny"
-
-[features]
-default = ["nifi-2-13-0"]
-dynamic = ["nifi-rust-client/dynamic"]
-nifi-2-10-0 = ["nifi-rust-client/nifi-2-10-0"]
-nifi-2-11-0 = ["nifi-rust-client/nifi-2-11-0"]
-nifi-2-12-0 = ["nifi-rust-client/nifi-2-12-0"]
-nifi-2-13-0 = ["nifi-rust-client/nifi-2-13-0"]
-nifi-2-6-0 = ["nifi-rust-client/nifi-2-6-0"]
-nifi-2-7-2 = ["nifi-rust-client/nifi-2-7-2"]
-nifi-2-8-0 = ["nifi-rust-client/nifi-2-8-0"]
-nifi-2-9-0 = ["nifi-rust-client/nifi-2-9-0"]

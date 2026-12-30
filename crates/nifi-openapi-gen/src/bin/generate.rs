@@ -20,8 +20,8 @@ use nifi_openapi_gen::layout::RepoLayout;
 use nifi_openapi_gen::non_additive_overrides::NonAdditiveOverrides;
 use nifi_openapi_gen::plan::{FileEdit, MutationPlan};
 use nifi_openapi_gen::repo::{
-    emit_cargo_features_client, emit_cargo_features_tests, emit_docker_compose_default,
-    emit_fn_names_goldens, emit_lib_rs_feature_flags,
+    emit_cargo_features_client, emit_docker_compose_default, emit_fn_names_goldens,
+    emit_lib_rs_feature_flags,
 };
 use nifi_openapi_gen::spec_set::load_specs;
 use nifi_openapi_gen::util::discover_spec_versions;
@@ -86,8 +86,6 @@ fn main() {
     // Read files that need patching (Overwrite edits need current content).
     let client_toml =
         std::fs::read_to_string(&layout.client_cargo_toml).expect("read client Cargo.toml");
-    let tests_toml =
-        std::fs::read_to_string(&layout.tests_cargo_toml).expect("read tests Cargo.toml");
     let dc_content =
         std::fs::read_to_string(&layout.docker_compose).expect("read docker-compose.yml");
 
@@ -100,11 +98,6 @@ fn main() {
         &client_toml,
         &version_strs,
     ));
-    edits.extend(emit_cargo_features_tests(
-        &layout,
-        &tests_toml,
-        &version_strs,
-    ));
 
     // README versions table (workspace + client)
     edits.extend(emit_versions_table(&layout, &all_parsed));
@@ -114,16 +107,17 @@ fn main() {
 
     // README examples (client README)
     let crate_version = read_crate_version_shorthand(&client_toml);
+    let oldest_version = all_spec_versions.first().cloned().unwrap_or_default();
     edits.extend(emit_client_readme_examples(
         &layout,
-        &latest_version,
+        &oldest_version,
         &crate_version,
     ));
 
     // lib.rs doc comment version examples
     edits.extend(emit_lib_rs_examples(
         &layout,
-        &latest_version,
+        &oldest_version,
         &crate_version,
     ));
 

@@ -407,3 +407,25 @@ fn real_specs_check_only_newer_api() {
 fn output_is_deterministic() {
     assert_eq!(real(), real());
 }
+
+/// Structs derive `Default`, so the type of a required field needs one too.
+#[test]
+fn only_the_enum_of_a_required_field_has_a_default() {
+    let mut spec = base().schema(
+        "ThingDTO",
+        json!({
+            "kind": { "type": "string", "enum": ["A", "B"] },
+            "state": { "type": "string", "enum": ["ON", "OFF"] }
+        }),
+    );
+    spec.schemas["ThingDTO"]["required"] = json!(["kind"]);
+    let files = emit(&[("2.6.0", spec.clone()), ("2.9.0", spec)]);
+    let types: String = files
+        .iter()
+        .filter(|(path, _)| path.starts_with("types/"))
+        .map(|(_, content)| content.as_str())
+        .collect();
+    assert!(types.contains("pub kind: ThingDtoKind,"), "{types}");
+    assert!(types.contains("impl Default for ThingDtoKind"), "{types}");
+    assert!(!types.contains("impl Default for ThingDtoState"), "{types}");
+}

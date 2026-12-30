@@ -1,5 +1,4 @@
 //! The client must stay safe when a server misbehaves.
-#![cfg(not(feature = "dynamic"))]
 #![allow(clippy::unwrap_used)]
 
 mod common;

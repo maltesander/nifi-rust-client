@@ -1,14 +1,8 @@
 //! An idiomatic Rust client for the [Apache NiFi](https://nifi.apache.org) 2.x
 //! REST API.
 //!
-//! This crate provides two usage modes that trade off compile-time determinism
-//! against runtime flexibility:
-//!
-//! ## Static mode (default)
-//!
-//! Compile against exactly one NiFi version via a Cargo feature flag. The API
-//! surface is fully typed, every endpoint is statically resolved, and the
-//! compiler catches any version drift between your code and the server.
+//! Every NiFi endpoint is a typed method. One client works with all supported NiFi
+//! versions, from 2.6 on.
 //!
 //! ```no_run
 //! use nifi_rust_client::NifiClientBuilder;
@@ -17,53 +11,38 @@
 //! let client = NifiClientBuilder::new("https://nifi.example.com:8443")?.build()?;
 //! client.login("admin", "adminpassword123").await?;
 //!
-//! # #[cfg(not(feature = "dynamic"))]
 //! let about = client.flow().get_about_info().await?;
-//! # #[cfg(not(feature = "dynamic"))]
 //! println!("Connected to NiFi {:?}", about.version);
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! Enable a specific version via Cargo features:
+//! ## NiFi versions
 //!
-//! <!-- LIB_STATIC_FEATURE_EXAMPLE_START -->
+//! By default you get the API of the newest NiFi version. API that not every
+//! version has says so in its documentation, for example "Since NiFi 2.9.0".
+//! Calling it on a server without it returns [`NifiError::UnsupportedEndpoint`] or
+//! [`NifiError::UnsupportedQueryParam`] before the request is sent.
+//!
+//! If you know which version you target, let the compiler check that you use
+//! nothing newer:
+//!
+//! <!-- DEPENDENCY_EXAMPLE_START -->
 //! ```toml
 //! [dependencies]
-//! nifi-rust-client = { version = "0.18", default-features = false, features = ["nifi-2-13-0"] }
+//! nifi-rust-client = "0.18"
+//!
+//! # Or only the API that NiFi 2.6.0 has:
+//! nifi-rust-client = { version = "0.18", default-features = false, features = ["nifi-2-6-0"] }
 //! ```
-//! <!-- LIB_STATIC_FEATURE_EXAMPLE_END -->
+//! <!-- DEPENDENCY_EXAMPLE_END -->
 //!
-//! ## Dynamic mode (`dynamic` feature)
+//! A version feature stands for all API up to that version. If several are
+//! enabled, the highest one counts. This also applies if another crate in your
+//! build enables it.
 //!
-//! Compile all supported versions and detect the NiFi server version at
-//! runtime via `/flow/about`. Use this when your code must talk to multiple
-//! server versions without recompilation.
-//!
-//! ```no_run
-//! # #[cfg(feature = "dynamic")]
-//! # async fn example() -> Result<(), nifi_rust_client::NifiError> {
-//! use nifi_rust_client::NifiClientBuilder;
-//! use nifi_rust_client::dynamic::VersionResolutionStrategy;
-//!
-//! let client = NifiClientBuilder::new("https://nifi.example.com:8443")?
-//!     .version_strategy(VersionResolutionStrategy::Closest)
-//!     .build_dynamic()?;
-//!
-//! // login() authenticates AND auto-detects the NiFi version.
-//! client.login("admin", "adminpassword123").await?;
-//! # Ok(())
-//! # }
-//! ```
-//!
-//! Enable via:
-//!
-//! <!-- LIB_DYNAMIC_FEATURE_EXAMPLE_START -->
-//! ```toml
-//! [dependencies]
-//! nifi-rust-client = { version = "0.18", features = ["dynamic"] }
-//! ```
-//! <!-- LIB_DYNAMIC_FEATURE_EXAMPLE_END -->
+//! To learn the version of the server, call [`NifiClient::server_version`]. A
+//! server that is newer than this crate works too, but logs a warning.
 //!
 //! ## Entry points
 //!
@@ -86,7 +65,7 @@
 //! ```bash
 //! NIFI_URL=https://localhost:8443 \
 //! NIFI_USERNAME=admin NIFI_PASSWORD=adminpassword123 \
-//! cargo run --example basic_static
+//! cargo run --example basic
 //! ```
 //!
 //! All examples accept the same environment variables. See `examples/` in
@@ -97,21 +76,12 @@
 //! | Feature | Purpose |
 //! |---|---|
 //! <!-- NIFI_FEATURE_FLAGS_START -->
-//! | `nifi-2-6-0`, `nifi-2-7-2`, `nifi-2-8-0`, `nifi-2-9-0`, `nifi-2-10-0`, `nifi-2-11-0`, `nifi-2-12-0`, `nifi-2-13-0` | Compile against one NiFi version. The latest version is the default. |
+//! | `nifi-2-6-0`, `nifi-2-7-2`, `nifi-2-8-0`, `nifi-2-9-0`, `nifi-2-10-0`, `nifi-2-11-0`, `nifi-2-12-0`, `nifi-2-13-0` | All API up to this NiFi version. The latest version is the default. |
 //! <!-- NIFI_FEATURE_FLAGS_END -->
-//! | `dynamic` | Compile all versions and enable runtime version detection. |
 //!
-//! At least one version feature (or `dynamic`) must be enabled, otherwise
-//! the build fails.
+//! Without a feature you get the API of the oldest supported version.
 
 #![warn(missing_docs)]
-
-// build.rs sets `has_dynamic_or_version` and reports a missing feature itself.
-// This check covers tools that skip build scripts.
-#[cfg(not(has_dynamic_or_version))]
-compile_error!(
-    "nifi-rust-client requires a NiFi version feature (`nifi-x-y-z`) or the `dynamic` feature"
-);
 
 /// Client builder: configure timeouts, TLS, credentials, and retry before connecting.
 pub mod builder;
@@ -125,12 +95,10 @@ pub mod compat;
 pub mod config;
 /// Error type returned by all client operations.
 pub mod error;
-mod mode;
 pub mod pagination;
 mod require;
 pub mod streaming;
 mod url;
-#[allow(dead_code)] // The checks are called by the generated unified client.
 mod version;
 pub mod wait;
 pub use builder::NifiClientBuilder;
@@ -147,5 +115,5 @@ pub use streaming::BytesStream;
 // can name the wrapper without taking a direct dependency on the `zeroize` crate.
 pub use zeroize::Zeroizing;
 
-// Generated: version modules, re-exports, dynamic module
+// The generated modules `api` and `types`.
 include!(concat!(env!("OUT_DIR"), "/generated_lib.rs"));

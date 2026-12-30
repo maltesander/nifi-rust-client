@@ -2,7 +2,8 @@
 #![allow(dead_code, clippy::unwrap_used)]
 
 use nifi_rust_client::{NifiClient, NifiClientBuilder};
-use wiremock::MockServer;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// A client for `server` with default settings and no token.
 pub fn client(server: &MockServer) -> NifiClient {
@@ -17,6 +18,16 @@ pub async fn client_with_token(server: &MockServer) -> NifiClient {
     let client = client(server);
     client.set_token("jwt".to_string()).await;
     client
+}
+
+/// Let `server` report a NiFi version, for calls that check it.
+pub async fn mount_version(server: &MockServer, version: &str) {
+    let about = serde_json::json!({ "about": { "title": "NiFi", "version": version } });
+    Mock::given(method("GET"))
+        .and(path("/nifi-api/flow/about"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(about))
+        .mount(server)
+        .await;
 }
 
 /// Response body of `GET /flow/about`.

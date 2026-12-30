@@ -87,8 +87,6 @@ pub struct NifiClientBuilder {
     proxied_entities_chain: Option<String>,
     retry_policy: Option<crate::config::retry::RetryPolicy>,
     request_id_header: Option<String>,
-    #[cfg(feature = "dynamic")]
-    version_strategy: Option<crate::dynamic::VersionResolutionStrategy>,
 }
 
 impl std::fmt::Debug for NifiClientBuilder {
@@ -119,8 +117,6 @@ impl std::fmt::Debug for NifiClientBuilder {
             .field("proxied_entities_chain", &self.proxied_entities_chain)
             .field("retry_policy", &self.retry_policy)
             .field("request_id_header", &self.request_id_header);
-        #[cfg(feature = "dynamic")]
-        s.field("version_strategy", &self.version_strategy);
         s.finish()
     }
 }
@@ -149,8 +145,6 @@ impl NifiClientBuilder {
             proxied_entities_chain: None,
             retry_policy: None,
             request_id_header: None,
-            #[cfg(feature = "dynamic")]
-            version_strategy: None,
         })
     }
 
@@ -263,17 +257,6 @@ impl NifiClientBuilder {
         self
     }
 
-    /// Configure a [`VersionResolutionStrategy`](crate::dynamic::VersionResolutionStrategy)
-    /// for the dynamic client.
-    ///
-    /// Controls how the client resolves a detected NiFi version to a supported
-    /// client version. Default is `Strict`.
-    #[cfg(feature = "dynamic")]
-    pub fn version_strategy(mut self, strategy: crate::dynamic::VersionResolutionStrategy) -> Self {
-        self.version_strategy = Some(strategy);
-        self
-    }
-
     /// Build the [`NifiClient`].
     pub fn build(self) -> Result<NifiClient, NifiError> {
         if self.danger_accept_invalid_certs {
@@ -334,40 +317,6 @@ impl NifiClientBuilder {
             self.retry_policy,
             self.request_id_header,
             has_client_identity,
-        ))
-    }
-
-    /// Build a [`DynamicClient`](crate::dynamic::DynamicClient) that auto-detects the NiFi version.
-    ///
-    /// Version detection happens lazily, either when `login()` is called
-    /// (recommended) or when `detect_version()` is called explicitly.
-    ///
-    /// Uses the configured [`VersionResolutionStrategy`](crate::dynamic::VersionResolutionStrategy)
-    /// (default: `Strict`). Set via [`.version_strategy()`](Self::version_strategy).
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # async fn example() -> Result<(), nifi_rust_client::NifiError> {
-    /// use nifi_rust_client::NifiClientBuilder;
-    /// use nifi_rust_client::dynamic::VersionResolutionStrategy;
-    ///
-    /// let client = NifiClientBuilder::new("https://nifi.example.com:8443")?
-    ///     .danger_accept_invalid_certs(true)
-    ///     .version_strategy(VersionResolutionStrategy::Closest)
-    ///     .build_dynamic()?;
-    ///
-    /// // login() authenticates AND detects the NiFi version automatically.
-    /// client.login("admin", "password").await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[cfg(feature = "dynamic")]
-    pub fn build_dynamic(self) -> Result<crate::dynamic::DynamicClient, NifiError> {
-        let strategy = self.version_strategy.unwrap_or_default();
-        let client = self.build()?;
-        Ok(crate::dynamic::DynamicClient::with_strategy(
-            client, strategy,
         ))
     }
 }

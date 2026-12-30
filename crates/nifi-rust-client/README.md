@@ -35,14 +35,16 @@ For applications that target one NiFi version, such as a deployment pipeline. Th
 
 When you upgrade NiFi, change the feature flag. Keep `default-features = false`: the default feature selects the latest NiFi version, and static mode allows only one version at a time.
 
-<!-- STATIC_FEATURE_EXAMPLE_START -->
+<!-- DEPENDENCY_EXAMPLE_START -->
 ```toml
 [dependencies]
-nifi-rust-client = { version = "0.18", default-features = false, features = ["nifi-2-13-0"] }
-```
-<!-- STATIC_FEATURE_EXAMPLE_END -->
+nifi-rust-client = "0.18"
 
-<!-- STATIC_RUST_EXAMPLE_START -->
+# Or only the API that NiFi 2.6.0 has:
+nifi-rust-client = { version = "0.18", default-features = false, features = ["nifi-2-6-0"] }
+```
+<!-- DEPENDENCY_EXAMPLE_END -->
+
 ```rust
 let client = NifiClientBuilder::new("https://nifi:8443")?.build()?;
 client.login("admin", "password").await?;
@@ -50,18 +52,15 @@ client.login("admin", "password").await?;
 // Fully typed: `proc` is a v2_13_0::types::ProcessorEntity
 let proc = client.processors().get_processor("id").await?;
 ```
-<!-- STATIC_RUST_EXAMPLE_END -->
 
 ### Dynamic mode
 
 For tools that talk to several NiFi versions, such as a dashboard or a CLI. The client detects the server version at login and exposes one API that covers all supported versions.
 
-<!-- DYNAMIC_FEATURE_EXAMPLE_START -->
 ```toml
 [dependencies]
 nifi-rust-client = { version = "0.18", features = ["dynamic"] }
 ```
-<!-- DYNAMIC_FEATURE_EXAMPLE_END -->
 
 ```rust
 use nifi_rust_client::dynamic::types::DiagnosticLevel;

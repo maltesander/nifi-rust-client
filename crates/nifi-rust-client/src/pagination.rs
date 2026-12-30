@@ -1,15 +1,13 @@
 //! Pagination helpers for NiFi REST endpoints.
 //!
 //! [`HistoryPaginator`] walks `GET /flow/history` one page or one action at a
-//! time. Create it with `flow_history` in static mode or `flow_history_dynamic`
-//! with the `dynamic` feature.
+//! time. Create it with [`flow_history`].
 //!
 //! Each page is one HTTP call. The walk ends at an empty page, at a page shorter
 //! than `page_size`, or when the offset reaches the reported total. Failed
 //! requests are retried only by the client's own retry policy.
 //!
 //! ```no_run
-//! # #[cfg(not(feature = "dynamic"))]
 //! # async fn example(client: nifi_rust_client::NifiClient) -> Result<(), nifi_rust_client::NifiError> {
 //! use nifi_rust_client::pagination::{HistoryFilter, flow_history};
 //!
@@ -25,13 +23,10 @@
 
 use std::collections::VecDeque;
 
+use crate::NifiClient;
 use crate::error::NifiError;
-use crate::mode::types::ActionEntity;
-
-#[cfg(not(feature = "dynamic"))]
-pub use helpers::flow_history;
-#[cfg(feature = "dynamic")]
-pub use helpers::flow_history as flow_history_dynamic;
+use crate::require;
+use crate::types::ActionEntity;
 
 /// Boxed future returned by the fetch closures in this module.
 ///
@@ -66,8 +61,7 @@ pub struct HistoryFilter {
 /// Shape returned by a page-fetch closure given to [`HistoryPaginator`].
 ///
 /// Exposed so advanced users can drive the paginator with their own
-/// closure for endpoints not covered by `flow_history` /
-/// `flow_history_dynamic`.
+/// closure for endpoints not covered by `flow_history`.
 #[derive(Debug, Clone)]
 pub struct HistoryPage {
     /// Actions returned by the server for this page.
@@ -78,7 +72,7 @@ pub struct HistoryPage {
 
 /// Async iterator over pages of NiFi flow history actions.
 ///
-/// Created via `flow_history` or `flow_history_dynamic`. Each call
+/// Created via `flow_history`. Each call
 /// to [`next_page`](Self::next_page) issues one `GET /flow/history`
 /// request advancing `offset` by `page_size`. [`next`](Self::next)
 /// yields one item at a time, buffering the current page internally.
@@ -97,7 +91,7 @@ where
 {
     /// Construct a paginator directly from a fetch closure.
     ///
-    /// Most users call `flow_history` or `flow_history_dynamic`
+    /// Most users call `flow_history`
     /// instead, which build the closure for the NiFi history endpoint.
     /// Advanced callers can use this constructor to paginate their
     /// own endpoints that follow the same offset/count + total shape.
@@ -182,43 +176,37 @@ where
     }
 }
 
-mod helpers {
-    use super::{BoxedFetchFuture, HistoryFilter, HistoryPage, HistoryPaginator};
-    use crate::mode::Client;
-    use crate::require;
-
-    /// Build a [`HistoryPaginator`] over `GET /flow/history`.
-    ///
-    /// A response without `actions` or `total` is reported as
-    /// [`NifiError::MissingField`](crate::NifiError::MissingField).
-    pub fn flow_history<'a>(
-        client: &'a Client,
-        filter: HistoryFilter,
-        page_size: u32,
-    ) -> HistoryPaginator<impl FnMut(u32, u32) -> BoxedFetchFuture<'a> + 'a> {
-        let fetch = move |offset: u32, count: u32| -> BoxedFetchFuture<'a> {
-            let filter = filter.clone();
-            Box::pin(async move {
-                let resp = client
-                    .flow()
-                    .query_history(
-                        &offset.to_string(),
-                        &count.to_string(),
-                        filter.sort_column.as_deref(),
-                        filter.sort_order.as_deref(),
-                        filter.start_date.as_deref(),
-                        filter.end_date.as_deref(),
-                        filter.user_identity.as_deref(),
-                        filter.source_id.as_deref(),
-                    )
-                    .await?;
-                let actions = require!(resp.actions).clone();
-                let total = *require!(resp.total);
-                Ok(HistoryPage { actions, total })
-            })
-        };
-        HistoryPaginator::from_fetcher(fetch, page_size)
-    }
+/// Build a [`HistoryPaginator`] over `GET /flow/history`.
+///
+/// A response without `actions` or `total` is reported as
+/// [`NifiError::MissingField`].
+pub fn flow_history<'a>(
+    client: &'a NifiClient,
+    filter: HistoryFilter,
+    page_size: u32,
+) -> HistoryPaginator<impl FnMut(u32, u32) -> BoxedFetchFuture<'a> + 'a> {
+    let fetch = move |offset: u32, count: u32| -> BoxedFetchFuture<'a> {
+        let filter = filter.clone();
+        Box::pin(async move {
+            let resp = client
+                .flow()
+                .query_history(
+                    &offset.to_string(),
+                    &count.to_string(),
+                    filter.sort_column.as_deref(),
+                    filter.sort_order.as_deref(),
+                    filter.start_date.as_deref(),
+                    filter.end_date.as_deref(),
+                    filter.user_identity.as_deref(),
+                    filter.source_id.as_deref(),
+                )
+                .await?;
+            let actions = require!(resp.actions).clone();
+            let total = *require!(resp.total);
+            Ok(HistoryPage { actions, total })
+        })
+    };
+    HistoryPaginator::from_fetcher(fetch, page_size)
 }
 
 #[cfg(test)]

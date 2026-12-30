@@ -1,8 +1,4 @@
 //! The polling helpers behind the public functions of [`crate::wait`].
-//!
-//! Each helper is written once against the client and types of the active
-//! mode. `wait` re-exports it under its plain name in static mode and with a
-//! `_dynamic` suffix in dynamic mode.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -13,9 +9,9 @@ use super::{
     ControllerServiceTargetState, PollOutcome, ProcessGroupTargetState, ProcessorTargetState,
     WaitConfig, poll_request, poll_until, terminal_outcome,
 };
+use crate::NifiClient;
 use crate::NifiError;
-use crate::mode::Client;
-use crate::mode::types::{
+use crate::types::{
     ControllerServiceDtoState, ControllerServiceDtoValidationStatus, ControllerServiceEntity,
     ControllerServicesEntity, DropRequestDto, LineageDto, ListingRequestDto,
     ParameterContextUpdateRequestEntity, ParameterContextValidationRequestEntity,
@@ -29,7 +25,7 @@ use crate::mode::types::{
 /// Returns [`NifiError::Timeout`] on timeout, or the fetch error if NiFi
 /// answers with a non-2xx status.
 pub async fn processor_state(
-    client: &Client,
+    client: &NifiClient,
     processor_id: &str,
     target: ProcessorTargetState,
     config: WaitConfig,
@@ -54,7 +50,7 @@ pub async fn processor_state(
 /// Fetches `GET /controller-services/{id}` on each tick and returns the final
 /// entity. The transient `ENABLING` and `DISABLING` states are polled through.
 pub async fn controller_service_state(
-    client: &Client,
+    client: &NifiClient,
     service_id: &str,
     target: ControllerServiceTargetState,
     config: WaitConfig,
@@ -83,7 +79,7 @@ pub async fn controller_service_state(
 ///
 /// Returns the final entity, or [`NifiError::Timeout`] on timeout.
 pub async fn process_group_state(
-    client: &Client,
+    client: &NifiClient,
     pg_id: &str,
     target: ProcessGroupTargetState,
     config: WaitConfig,
@@ -124,7 +120,7 @@ pub async fn process_group_state(
 /// Returns immediately if the services are already in the target state or if
 /// there are none. Returns [`NifiError::Timeout`] on timeout.
 pub async fn process_group_controller_services_state(
-    client: &Client,
+    client: &NifiClient,
     pg_id: &str,
     target: ControllerServiceTargetState,
     config: WaitConfig,
@@ -181,7 +177,7 @@ pub async fn process_group_controller_services_state(
 /// Failures and cleanup are handled as described under
 /// [async requests](crate::wait#async-requests).
 pub async fn parameter_context_update(
-    client: &Client,
+    client: &NifiClient,
     context_id: &str,
     request_id: &str,
     config: WaitConfig,
@@ -215,7 +211,7 @@ pub async fn parameter_context_update(
 /// NiFi reports query errors in `results.errors`. This helper does not turn
 /// them into an error, so check that field on the returned value.
 pub async fn provenance_query(
-    client: &Client,
+    client: &NifiClient,
     query_id: &str,
     config: WaitConfig,
 ) -> Result<ProvenanceDto, NifiError> {
@@ -237,7 +233,7 @@ pub async fn provenance_query(
 /// Failures and cleanup are handled as described under
 /// [async requests](crate::wait#async-requests).
 pub async fn flowfile_drop(
-    client: &Client,
+    client: &NifiClient,
     queue_id: &str,
     drop_request_id: &str,
     config: WaitConfig,
@@ -263,7 +259,7 @@ pub async fn flowfile_drop(
 /// Failures and cleanup are handled as described under
 /// [async requests](crate::wait#async-requests).
 pub async fn flowfile_listing(
-    client: &Client,
+    client: &NifiClient,
     queue_id: &str,
     listing_request_id: &str,
     config: WaitConfig,
@@ -293,7 +289,7 @@ pub async fn flowfile_listing(
 /// Failures and cleanup are handled as described under
 /// [async requests](crate::wait#async-requests).
 pub async fn empty_all_connections(
-    client: &Client,
+    client: &NifiClient,
     process_group_id: &str,
     drop_request_id: &str,
     config: WaitConfig,
@@ -326,7 +322,7 @@ pub async fn empty_all_connections(
 /// NiFi reports query errors in `results.errors`. This helper does not turn
 /// them into an error, so check that field on the returned value.
 pub async fn provenance_lineage(
-    client: &Client,
+    client: &NifiClient,
     lineage_id: &str,
     config: WaitConfig,
 ) -> Result<LineageDto, NifiError> {
@@ -348,7 +344,7 @@ pub async fn provenance_lineage(
 /// Failures and cleanup are handled as described under
 /// [async requests](crate::wait#async-requests).
 pub async fn processor_verify_config(
-    client: &Client,
+    client: &NifiClient,
     processor_id: &str,
     request_id: &str,
     config: WaitConfig,
@@ -374,7 +370,7 @@ pub async fn processor_verify_config(
 /// Failures and cleanup are handled as described under
 /// [async requests](crate::wait#async-requests).
 pub async fn controller_service_verify_config(
-    client: &Client,
+    client: &NifiClient,
     service_id: &str,
     request_id: &str,
     config: WaitConfig,
@@ -400,7 +396,7 @@ pub async fn controller_service_verify_config(
 /// Failures and cleanup are handled as described under
 /// [async requests](crate::wait#async-requests).
 pub async fn reporting_task_verify_config(
-    client: &Client,
+    client: &NifiClient,
     task_id: &str,
     request_id: &str,
     config: WaitConfig,
@@ -426,7 +422,7 @@ pub async fn reporting_task_verify_config(
 /// Failures and cleanup are handled as described under
 /// [async requests](crate::wait#async-requests).
 pub async fn parameter_provider_verify_config(
-    client: &Client,
+    client: &NifiClient,
     provider_id: &str,
     request_id: &str,
     config: WaitConfig,
@@ -452,7 +448,7 @@ pub async fn parameter_provider_verify_config(
 /// Failures and cleanup are handled as described under
 /// [async requests](crate::wait#async-requests).
 pub async fn flow_analysis_rule_verify_config(
-    client: &Client,
+    client: &NifiClient,
     rule_id: &str,
     request_id: &str,
     config: WaitConfig,
@@ -478,7 +474,7 @@ pub async fn flow_analysis_rule_verify_config(
 /// Failures and cleanup are handled as described under
 /// [async requests](crate::wait#async-requests).
 pub async fn parameter_provider_apply_parameters(
-    client: &Client,
+    client: &NifiClient,
     provider_id: &str,
     request_id: &str,
     config: WaitConfig,
@@ -508,7 +504,7 @@ pub async fn parameter_provider_apply_parameters(
 /// Failures and cleanup are handled as described under
 /// [async requests](crate::wait#async-requests).
 pub async fn versioned_flow_update(
-    client: &Client,
+    client: &NifiClient,
     request_id: &str,
     config: WaitConfig,
 ) -> Result<VersionedFlowUpdateRequestEntity, NifiError> {
@@ -537,7 +533,7 @@ pub async fn versioned_flow_update(
 /// Failures and cleanup are handled as described under
 /// [async requests](crate::wait#async-requests).
 pub async fn versioned_flow_revert(
-    client: &Client,
+    client: &NifiClient,
     request_id: &str,
     config: WaitConfig,
 ) -> Result<VersionedFlowUpdateRequestEntity, NifiError> {
@@ -566,7 +562,7 @@ pub async fn versioned_flow_revert(
 /// Failures and cleanup are handled as described under
 /// [async requests](crate::wait#async-requests).
 pub async fn parameter_context_validation(
-    client: &Client,
+    client: &NifiClient,
     context_id: &str,
     request_id: &str,
     config: WaitConfig,

@@ -1,7 +1,6 @@
-#![cfg(feature = "dynamic")]
 #![allow(clippy::unwrap_used)] // integration-test setup helpers are not #[test] fns
 
-//! Wiremock coverage for the dynamic upload_process_group endpoint:
+//! Wiremock coverage for the upload_process_group endpoint:
 //! asserts that the generated method issues a multipart POST and
 //! deserializes the JSON response into `ProcessGroupEntity`. Body-level
 //! multipart part assertions are awkward in wiremock, end-to-end
@@ -10,22 +9,9 @@
 
 mod common;
 
-use nifi_rust_client::dynamic::DynamicClient;
 use serde_json::json;
 use wiremock::matchers::{header_regex, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-async fn dynamic_client_on(mock: &MockServer, version: &str) -> DynamicClient {
-    Mock::given(method("GET"))
-        .and(path("/nifi-api/flow/about"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "about": { "title": "NiFi", "version": version }
-        })))
-        .mount(mock)
-        .await;
-    let client = common::client(mock);
-    DynamicClient::from_client(client).await.unwrap()
-}
 
 #[tokio::test]
 async fn upload_process_group_posts_multipart_with_all_required_fields() {
@@ -46,7 +32,7 @@ async fn upload_process_group_posts_multipart_with_all_required_fields() {
         .mount(&mock)
         .await;
 
-    let client = dynamic_client_on(&mock, "2.9.0").await;
+    let client = common::client(&mock);
     let snapshot = serde_json::to_vec(&json!({ "flowContents": {} })).unwrap();
     // Signature (post-fix, alphabetic-by-wire-name order):
     // (id, client_id, disconnected_node_acknowledged, group_name,

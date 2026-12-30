@@ -1,5 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
-
 mod common;
 
 use wiremock::matchers::{header_regex, method, path};

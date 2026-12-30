@@ -1,8 +1,7 @@
 //! Ergonomic extraction of required fields from `Option<T>` values.
 //!
-//! Dynamic-mode NiFi DTOs carry every field as `Option<T>` because the
-//! union of fields across supported versions includes values that may or
-//! may not be populated by any given NiFi server. Writing
+//! Almost every field of a NiFi type is an `Option<T>`, because NiFi may leave it
+//! out. Writing
 //! `.ok_or_else(|| ...)` at every hop is tedious and loses the "which
 //! field was absent" signal callers need for graceful fallback.
 //!
@@ -12,8 +11,6 @@
 //!   that returns `Result<&T, NifiError>`.
 //! - The [`require!`](crate::require) macro — sugar for walking a chain
 //!   of fields, stamping a dotted path into the error automatically.
-//!
-//! Both work in static and dynamic mode; the helper is not mode-gated.
 
 use crate::error::NifiError;
 
@@ -136,7 +133,7 @@ mod tests {
     // ── Macro tests ──────────────────────────────────────────────────────
     //
     // Macro tests use locally-defined structs to avoid depending on any
-    // generated dynamic DTO. This keeps the suite stable across NiFi spec
+    // generated DTO. This keeps the suite stable across NiFi spec
     // bumps.
 
     #[derive(Debug)]

@@ -14,25 +14,11 @@
 //!     <connection-id> <flowfile-uuid> /tmp/out.bin
 //! ```
 
-// This example uses the static-mode API and cannot be run with `--features dynamic`.
-// Compile with: cargo run --example streaming_download  (default features)
-#[cfg(feature = "dynamic")]
-fn main() {
-    eprintln!(
-        "streaming_download requires a single-version feature, not `dynamic`. In dynamic mode, call the _stream variant on the resource struct."
-    );
-}
-
-#[cfg(not(feature = "dynamic"))]
 use futures_util::StreamExt;
-#[cfg(not(feature = "dynamic"))]
 use nifi_rust_client::NifiClientBuilder;
-#[cfg(not(feature = "dynamic"))]
 use nifi_rust_client::config::auth::EnvPasswordAuth;
-#[cfg(not(feature = "dynamic"))]
 use std::io::Write;
 
-#[cfg(not(feature = "dynamic"))]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()

@@ -17,23 +17,10 @@
 //!     cargo run --example bulk_start_stop -- <process-group-id>
 //! ```
 
-// This example uses the static-mode API and cannot be run with `--features dynamic`.
-// Compile with: cargo run --example bulk_start_stop  (default features)
-#[cfg(feature = "dynamic")]
-fn main() {
-    eprintln!(
-        "bulk_start_stop requires a single-version feature, not `dynamic`. The dynamic equivalents are bulk::start_process_group_dynamic / bulk::stop_process_group_dynamic."
-    );
-}
-
-#[cfg(not(feature = "dynamic"))]
 use nifi_rust_client::NifiClientBuilder;
-#[cfg(not(feature = "dynamic"))]
 use nifi_rust_client::bulk;
-#[cfg(not(feature = "dynamic"))]
 use nifi_rust_client::config::auth::EnvPasswordAuth;
 
-#[cfg(not(feature = "dynamic"))]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()

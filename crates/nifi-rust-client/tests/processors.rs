@@ -1,4 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
 mod common;
 
 use nifi_rust_client::NifiError;
@@ -89,10 +88,11 @@ async fn delete_running_processor_returns_409() {
 // ── clear_bulletins ───────────────────────────────────────────────────────────
 // Added in NiFi 2.7.2.
 
-#[cfg(not(feature = "nifi-2-6-0"))]
+#[cfg(feature = "nifi-2-7-2")]
 #[tokio::test]
 async fn clear_processor_bulletins_returns_cleared_count() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path(
             "/nifi-api/processors/some-id/bulletins/clear-requests",

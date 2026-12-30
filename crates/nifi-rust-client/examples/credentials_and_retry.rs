@@ -10,25 +10,11 @@
 //! cargo run --example credentials_and_retry
 //! ```
 
-// This example uses the static-mode API and cannot be run with `--features dynamic`.
-// Compile with: cargo run --example credentials_and_retry  (default features)
-#[cfg(feature = "dynamic")]
-fn main() {
-    eprintln!(
-        "credentials_and_retry requires a single-version feature, not `dynamic`. Use dynamic_autodetect instead."
-    );
-}
-
-#[cfg(not(feature = "dynamic"))]
 use nifi_rust_client::NifiClientBuilder;
-#[cfg(not(feature = "dynamic"))]
 use nifi_rust_client::config::auth::PasswordAuth;
-#[cfg(not(feature = "dynamic"))]
 use nifi_rust_client::config::retry::RetryPolicy;
-#[cfg(not(feature = "dynamic"))]
 use std::time::Duration;
 
-#[cfg(not(feature = "dynamic"))]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()

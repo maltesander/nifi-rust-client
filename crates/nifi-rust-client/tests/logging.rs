@@ -1,4 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
 #![allow(clippy::unwrap_used, clippy::unwrap_in_result)]
 //! What the client writes to `tracing`.
 

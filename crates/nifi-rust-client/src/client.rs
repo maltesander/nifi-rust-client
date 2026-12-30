@@ -491,8 +491,7 @@ async fn read_stream(resp: Response) -> reqwest::Result<crate::BytesStream> {
 ///
 /// The generator picks a helper from the HTTP method, body kind, response kind
 /// and presence of query parameters. Some combinations occur in no current
-/// NiFi spec, or only in one of static and dynamic mode, so `dead_code` is
-/// allowed for the whole block.
+/// NiFi spec, so `dead_code` is allowed for the whole block.
 #[allow(dead_code)]
 impl NifiClient {
     /// GET with a JSON response.

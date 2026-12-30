@@ -1,5 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
-
 use nifi_rust_client::config::auth::{PasswordAuth, StaticTokenAuth};
 
 #[test]

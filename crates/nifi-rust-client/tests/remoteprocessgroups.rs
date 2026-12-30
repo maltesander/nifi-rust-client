@@ -1,4 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
 mod common;
 
 use wiremock::matchers::{method, path};
@@ -42,10 +41,11 @@ async fn get_remote_process_group_returns_target_uri() {
 // ── clear_bulletins ───────────────────────────────────────────────────────────
 // Added in NiFi 2.7.2.
 
-#[cfg(not(feature = "nifi-2-6-0"))]
+#[cfg(feature = "nifi-2-7-2")]
 #[tokio::test]
 async fn clear_remote_process_group_bulletins_returns_cleared_count() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path(
             "/nifi-api/remote-process-groups/some-id/bulletins/clear-requests",

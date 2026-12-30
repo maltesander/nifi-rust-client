@@ -1,4 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
 //! Path parameters must not be able to change which endpoint is called.
 
 mod common;

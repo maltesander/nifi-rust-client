@@ -18,7 +18,7 @@ clap = { workspace = true }
 clap_complete.workspace = true
 comfy-table.workspace = true
 jiff.workspace = true
-nifi-rust-client = { path = "../nifi-rust-client", version = "0.18.0", features = ["dynamic"] }
+nifi-rust-client = { path = "../nifi-rust-client", version = "0.18.0" }
 percent-encoding.workspace = true
 rpassword.workspace = true
 serde = { workspace = true }

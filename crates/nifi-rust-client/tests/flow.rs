@@ -1,4 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
 mod common;
 
 use nifi_rust_client::NifiError;
@@ -258,10 +257,11 @@ async fn search_flow_returns_processor_results() {
 // ── clear_bulletins (process-group) ──────────────────────────────────────────
 // Added in NiFi 2.7.2.
 
-#[cfg(not(feature = "nifi-2-6-0"))]
+#[cfg(feature = "nifi-2-7-2")]
 #[tokio::test]
 async fn clear_process_group_bulletins_returns_cleared_count() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path(
             "/nifi-api/flow/process-groups/some-id/bulletins/clear-requests",
@@ -287,10 +287,11 @@ async fn clear_process_group_bulletins_returns_cleared_count() {
 // ── listen-ports ──────────────────────────────────────────────────────────────
 
 // Added in NiFi 2.7.2.
-#[cfg(not(feature = "nifi-2-6-0"))]
+#[cfg(feature = "nifi-2-7-2")]
 #[tokio::test]
 async fn get_listen_ports_returns_port_list() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
 
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/listen-ports"))
@@ -323,10 +324,11 @@ async fn get_listen_ports_returns_port_list() {
 
 // ── flow-registry-client-definition ──────────────────────────────────────────
 
-#[cfg(not(feature = "nifi-2-6-0"))]
+#[cfg(feature = "nifi-2-7-2")]
 #[tokio::test]
 async fn get_flow_registry_client_definition_returns_artifact_info() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
 
     Mock::given(method("GET"))
         .and(path(

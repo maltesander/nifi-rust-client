@@ -1,5 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
-
 use nifi_rust_client::{Bytes, BytesStream, NifiError};
 use std::pin::Pin;
 

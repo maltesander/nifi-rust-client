@@ -3,16 +3,14 @@
 //! This module is the **only** part of `nifi-openapi-gen` covered by a
 //! stability guarantee. Downstream `build.rs` scripts should depend on:
 //!
-//! - [`GenerateConfig`] and its constructors ([`GenerateConfig::from_cargo_env`],
-//!   [`GenerateConfig::from_specs_dir`])
+//! - [`GenerateConfig`] and [`GenerateConfig::from_specs_dir`]
 //! - [`generate_client`]
 //! - [`generate_cli`]
 //! - [`generate_integration_tests`]
 //! - The top-level [`crate::specs_dir`] helper
 //! - The generated file layout written under the caller-supplied `out_dir`:
 //!   - `generated_lib.rs`: the entry point to `include!()` from `lib.rs`
-//!   - `vX_Y_Z/{api,types}/*.rs`: per-version generated modules
-//!   - `dynamic/*`: the dynamic-mode client, present when `config.dynamic` is true
+//!   - `api/*.rs`, `types/*.rs` and `newest.rs`: the client for all versions
 //!   - `generated_cli.rs`: the CLI commands, written by [`generate_cli`]
 //!
 //! All other modules in `nifi-openapi-gen` (`parser`, `emit`, `diff`,
@@ -26,123 +24,50 @@
 
 use std::path::Path;
 
-use crate::parser::ApiSpec;
 use crate::spec_set::load_specs;
-use crate::util::{sort_versions_semver, version_to_feature, version_to_mod_name};
+use crate::util::sort_versions_semver;
 
 // ── Configuration ───────────────────────────────────────────────────────────
 
-/// Configuration for code generation, typically derived from Cargo feature flags.
+/// The NiFi versions to generate CLI commands and integration tests for.
 pub struct GenerateConfig {
-    /// Enabled NiFi versions, e.g. `["2.6.0", "2.7.2", "2.8.0"]`.
-    /// Must be sorted in semver order (ascending).
+    /// NiFi versions in semver order, oldest first, e.g. `["2.6.0", "2.7.2"]`.
     pub versions: Vec<String>,
-    /// Whether the `dynamic` Cargo feature is active.
-    pub dynamic: bool,
 }
 
 impl GenerateConfig {
-    /// Build a `GenerateConfig` by inspecting `CARGO_FEATURE_*` environment
-    /// variables set by Cargo during a build-script run.
-    ///
-    /// - `CARGO_FEATURE_NIFI_2_8_0=1` → version `"2.8.0"`
-    /// - `CARGO_FEATURE_DYNAMIC=1`    → `dynamic = true`
-    pub fn from_cargo_env() -> Self {
-        let mut versions: Vec<String> = Vec::new();
-
-        for (key, _) in std::env::vars() {
-            if let Some(rest) = key.strip_prefix("CARGO_FEATURE_NIFI_") {
-                // CARGO_FEATURE_NIFI_2_8_0 → "2_8_0" → "2.8.0"
-                let version = rest.replace('_', ".");
-                versions.push(version);
-            }
-        }
-
-        sort_versions_semver(&mut versions);
-
-        let dynamic = std::env::var("CARGO_FEATURE_DYNAMIC").is_ok();
-
-        Self { versions, dynamic }
-    }
-
-    /// Build a `GenerateConfig` using all spec versions discovered in `specs_dir`.
-    ///
-    /// This is useful for integration test `build.rs` scripts that want to generate
-    /// tests covering all available spec versions, regardless of which Cargo feature
-    /// flags are enabled. The `dynamic` flag is still read from the environment.
+    /// All versions that have a spec in `specs_dir`.
     pub fn from_specs_dir(specs_dir: &Path) -> Self {
         let mut versions = crate::util::discover_spec_versions(specs_dir);
         sort_versions_semver(&mut versions);
-        let dynamic = std::env::var("CARGO_FEATURE_DYNAMIC").is_ok();
-        Self { versions, dynamic }
+        Self { versions }
     }
 }
 
 // ── Code generation ─────────────────────────────────────────────────────────
 
-/// Generate all client code into `out_dir`.
+/// Generate the API methods and types of the client into `out_dir`.
 ///
-/// After calling this function the caller should `include!` the generated
-/// `generated_lib.rs` from their `lib.rs`.
-pub fn generate_client(specs_dir: &Path, out_dir: &Path, config: &GenerateConfig) {
-    // ── Per-version modules (only Cargo-feature-enabled versions) ──────
-    let per_version_parsed = load_specs(specs_dir, &config.versions);
-    for (version_str, spec) in &per_version_parsed {
-        let mod_name = version_to_mod_name(version_str);
-        let versioned_dir = out_dir.join(&mod_name);
-
-        for (filename, content) in crate::emit_types(spec) {
-            write_generated(
-                &versioned_dir.join("types").join(&filename),
-                &with_header(&content),
-            );
-        }
-
-        let types_prefix = format!("crate::{mod_name}");
-        for (filename, content) in crate::emit_api_with_prefix(spec, &types_prefix) {
-            write_generated(
-                &versioned_dir.join("api").join(&filename),
-                &with_header(&content),
-            );
-        }
-
-        write_generated(
-            &versioned_dir.join("mod.rs"),
-            &with_header("pub mod api;\npub mod types;\n"),
-        );
+/// The output covers every version in `specs_dir` and does not depend on Cargo
+/// features. The caller should `include!` the generated `generated_lib.rs` from
+/// its `lib.rs`.
+pub fn generate_client(specs_dir: &Path, out_dir: &Path) {
+    let versions = GenerateConfig::from_specs_dir(specs_dir).versions;
+    let canonical = crate::canonical::canonicalize(&load_specs(specs_dir, &versions));
+    let overrides = crate::non_additive_overrides::NonAdditiveOverrides::approved();
+    for (path, content) in crate::emit::client::emit_client(&canonical, &overrides) {
+        write_generated(&out_dir.join(path), &with_header(&content));
     }
-
-    // The dynamic module always covers every spec on disk. Its types must not
-    // depend on which version features are enabled, because Cargo unifies
-    // features across a workspace.
-    if config.dynamic {
-        let all_versions_from_disk = crate::util::discover_spec_versions(specs_dir);
-        if all_versions_from_disk.len() < 2 {
-            panic!(
-                "nifi-openapi-gen: `dynamic` feature requires at least 2 NiFi spec versions in {}. \
-                 Found {} version(s). Either disable the `dynamic` feature or add more specs.",
-                specs_dir.display(),
-                all_versions_from_disk.len()
-            );
-        }
-        let all_parsed_from_disk = load_specs(specs_dir, &all_versions_from_disk);
-        generate_dynamic(out_dir, &all_parsed_from_disk);
-    }
-
-    // ── generated_lib.rs ────────────────────────────────────────────────
-    let lib_content = generate_lib_rs_fragment(&config.versions, out_dir, config.dynamic);
-    write_generated(&out_dir.join("generated_lib.rs"), &lib_content);
+    write_generated(&out_dir.join("generated_lib.rs"), &lib_rs_fragment(out_dir));
 }
 
-/// Generate dynamic integration test files into `out_dir`.
+/// Generate integration tests for the differences between the versions into
+/// `out_dir`.
 ///
 /// The files are meant for `include!`. The including file must provide
-/// `#![cfg(feature = "dynamic")]` and `mod helpers;`.
-///
-/// Only produces output when `config.dynamic` is true and at least two
-/// versions are configured.
+/// `mod helpers;`. Produces no output for fewer than two versions.
 pub fn generate_integration_tests(specs_dir: &Path, out_dir: &Path, config: &GenerateConfig) {
-    if !config.dynamic || config.versions.len() < 2 {
+    if config.versions.len() < 2 {
         return;
     }
 
@@ -180,122 +105,24 @@ pub fn generate_cli(specs_dir: &Path, out_dir: &Path, config: &GenerateConfig) {
 
 // ── Private helpers ─────────────────────────────────────────────────────────
 
-/// Generate the dynamic module via the canonical emitter.
-fn generate_dynamic(out_dir: &Path, all_parsed: &[(String, ApiSpec)]) {
-    let canonical = crate::canonical::canonicalize(all_parsed);
-    let dynamic_dir = out_dir.join("dynamic");
-    for (rel_path, content) in crate::emit_dynamic(&canonical) {
-        write_generated(&dynamic_dir.join(&rel_path), &with_header(&content));
-    }
-}
-
-/// Generate the content for `generated_lib.rs`.
+/// The content of `generated_lib.rs`, which declares the generated modules.
 ///
-/// This file is meant to be `include!`-ed from the crate's real `lib.rs`.
-/// It uses `#[path = "..."]` attributes with absolute filesystem paths from
-/// `out_dir` since `env!("OUT_DIR")` cannot be used in `#[path]` attributes.
-fn generate_lib_rs_fragment(versions: &[String], out_dir: &Path, dynamic: bool) -> String {
-    // Normalize backslashes to forward slashes so the path interpolates safely
-    // into a Rust string literal on Windows. Native separators turn `\a`,
-    // `\x86_64`, etc. into invalid escape sequences when the emitted file is
-    // compiled. `#[path]` accepts forward slashes on every platform.
-    let out_dir_str = out_dir.display().to_string().replace('\\', "/");
-    let mut out = String::new();
-
-    // ── Compile-error guards ────────────────────────────────────────────
-    let version_cfgs: Vec<String> = versions
-        .iter()
-        .map(|v| format!("feature = \"{}\"", version_to_feature(v)))
-        .collect();
-
-    // Guard: at least one version feature (or `dynamic`) must be enabled.
-    // When `dynamic` is enabled alone (no per-version features), skip the
-    // guard entirely, because the dynamic module provides the full API surface.
-    if !dynamic || !versions.is_empty() {
-        // Build the cfg condition. When `dynamic` is also on, passing
-        // `feature = "dynamic"` into the `any()` is sufficient to silence
-        // the error for dynamic-only builds that somehow reach this point.
-        let mut cfgs = version_cfgs.clone();
-        if dynamic {
-            cfgs.push("feature = \"dynamic\"".to_owned());
-        }
-        out.push_str(&format!(
-            "#[cfg(not(any({})))]\n\
-             compile_error!(\"Enable at least one NiFi version feature (e.g. nifi-2-8-0) or the `dynamic` feature\");\n\n",
-            cfgs.join(", "),
-        ));
-    }
-
-    // Guard: multiple version features without `dynamic`.
-    if versions.len() > 1 {
-        // Build pairs of all(feat_a, feat_b) for every combination.
-        let mut pairs: Vec<String> = Vec::new();
-        for i in 0..versions.len() {
-            for j in (i + 1)..versions.len() {
-                pairs.push(format!("all({}, {})", version_cfgs[i], version_cfgs[j],));
-            }
-        }
-        out.push_str(&format!(
-            "#[cfg(all(any({}), not(feature = \"dynamic\")))]\n\
-             compile_error!(\"Multiple NiFi version features enabled without the `dynamic` feature. \
-             Enable `dynamic` or select a single version.\");\n\n",
-            pairs.join(", "),
-        ));
-    }
-
-    // ── Per-version module declarations ─────────────────────────────────
-    for version in versions {
-        let mod_name = version_to_mod_name(version);
-        let feature = version_to_feature(version);
-        out.push_str(&format!(
-            "#[cfg(feature = \"{feature}\")]\n\
-             #[path = \"{out_dir_str}/{mod_name}/mod.rs\"]\n\
-             #[allow(missing_docs)]\n\
-             pub mod {mod_name};\n\n",
-        ));
-    }
-
-    // ── Single-version re-exports ───────────────────────────────────────
-    // When exactly one version feature is active (no dynamic), re-export
-    // its api/types at the crate root for ergonomic access.
-    for version in versions {
-        let mod_name = version_to_mod_name(version);
-        let feature = version_to_feature(version);
-
-        // Gate: this version is active AND no other version is active.
-        let others: Vec<String> = versions
-            .iter()
-            .filter(|v| *v != version)
-            .map(|v| format!("not(feature = \"{}\")", version_to_feature(v)))
-            .collect();
-
-        let cfg = if others.is_empty() {
-            format!("feature = \"{}\"", feature)
-        } else {
-            format!("all(feature = \"{}\", {})", feature, others.join(", "),)
-        };
-
-        out.push_str(&format!(
-            "#[cfg({cfg})]\n\
-             pub use {mod_name}::{{api, types}};\n\n",
-        ));
-    }
-
-    // ── Dynamic module ──────────────────────────────────────────────────
-    // Emit the module declaration whenever dynamic is enabled, regardless
-    // of how many per-version features are active. The dynamic module is
-    // always generated from all specs on disk (see generate_client), so
-    // it is always present in $OUT_DIR when config.dynamic is true.
-    if dynamic {
-        out.push_str(&format!(
-            "#[cfg(feature = \"dynamic\")]\n\
-             #[path = \"{out_dir_str}/dynamic/mod.rs\"]\n\
-             #[allow(missing_docs)]\n\
-             pub mod dynamic;\n",
-        ));
-    }
-
-    out
+/// It uses `#[path]` with absolute paths, because `env!("OUT_DIR")` is not allowed
+/// there.
+fn lib_rs_fragment(out_dir: &Path) -> String {
+    // On Windows a path has backslashes, which would be read as escape sequences
+    // in the string literal. `#[path]` accepts forward slashes everywhere.
+    let out_dir = out_dir.display().to_string().replace('\\', "/");
+    [
+        ("api", "The API methods, one module per group of endpoints."),
+        ("types", "The types that the API methods send and receive."),
+    ]
+    .map(|(module, doc)| {
+        format!(
+            "/// {doc}\n#[path = \"{out_dir}/{module}/mod.rs\"]\n#[allow(missing_docs)]\npub mod {module};\n"
+        )
+    })
+    .join("\n")
 }
 
 /// Write `content` to `path`, creating parent directories as needed.
@@ -324,66 +151,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn generate_lib_rs_fragment_single_version() {
-        let versions = vec!["2.8.0".to_string()];
-        let out_dir = Path::new("/tmp/test_out");
-        let fragment = generate_lib_rs_fragment(&versions, out_dir, false);
-
-        // Should contain the version module
-        assert!(fragment.contains("pub mod v2_8_0;"));
-        assert!(fragment.contains("#[path = \"/tmp/test_out/v2_8_0/mod.rs\"]"));
-        // Should contain re-export
-        assert!(fragment.contains("pub use v2_8_0::{api, types};"));
-        // Should NOT contain dynamic
-        assert!(!fragment.contains("pub mod dynamic;"));
+    fn lib_rs_fragment_declares_the_modules() {
+        let fragment = lib_rs_fragment(Path::new("/tmp/out"));
+        assert!(fragment.contains("#[path = \"/tmp/out/api/mod.rs\"]"));
+        assert!(fragment.contains("pub mod api;"));
+        assert!(fragment.contains("pub mod types;"));
     }
 
+    /// Backslashes in a string literal are escape sequences, and rustc rejects
+    /// unknown ones such as `\a`.
     #[test]
-    fn generate_lib_rs_fragment_multi_version_dynamic() {
-        let versions = vec!["2.6.0".to_string(), "2.8.0".to_string()];
-        let out_dir = Path::new("/tmp/test_out");
-        let fragment = generate_lib_rs_fragment(&versions, out_dir, true);
-
-        assert!(fragment.contains("pub mod v2_6_0;"));
-        assert!(fragment.contains("pub mod v2_8_0;"));
-        // The canonical emitter output is under dynamic/.
-        assert!(fragment.contains("pub mod dynamic;"));
-        assert!(fragment.contains("#[path = \"/tmp/test_out/dynamic/mod.rs\"]"));
-    }
-
-    #[test]
-    fn generate_lib_rs_fragment_normalizes_windows_separators() {
-        // Regression: cargo-dist on Windows passes an OUT_DIR with backslashes
-        // (e.g. `D:\a\nifi-lens\...`). When interpolated into a regular Rust
-        // string literal, those backslashes parse as escape sequences (`\a`,
-        // `\x86_64`, ...) and rustc rejects the emitted #[path] attribute.
-        // The emitter must convert backslashes to forward slashes; #[path]
-        // accepts forward slashes on every platform.
-        let versions = vec!["2.9.0".to_string()];
-        let out_dir = Path::new(r"D:\a\nifi-lens\nifi-lens\target\out");
-        let fragment = generate_lib_rs_fragment(&versions, out_dir, true);
-
-        assert!(
-            !fragment.contains('\\'),
-            "fragment must not contain backslashes: {fragment}"
-        );
-        assert!(
-            fragment.contains("#[path = \"D:/a/nifi-lens/nifi-lens/target/out/v2_9_0/mod.rs\"]")
-        );
-        assert!(
-            fragment.contains("#[path = \"D:/a/nifi-lens/nifi-lens/target/out/dynamic/mod.rs\"]")
-        );
-    }
-
-    #[test]
-    fn generate_lib_rs_fragment_compile_error_guard() {
-        let versions = vec!["2.6.0".to_string(), "2.8.0".to_string()];
-        let out_dir = Path::new("/tmp/test_out");
-        let fragment = generate_lib_rs_fragment(&versions, out_dir, false);
-
-        assert!(fragment.contains("compile_error!"));
-        assert!(fragment.contains("at least one NiFi version feature"));
-        assert!(fragment.contains("Multiple NiFi version features"));
+    fn lib_rs_fragment_normalizes_windows_separators() {
+        let fragment = lib_rs_fragment(Path::new(r"D:\a\nifi-lens\target\out"));
+        assert!(!fragment.contains('\\'), "{fragment}");
+        assert!(fragment.contains("#[path = \"D:/a/nifi-lens/target/out/types/mod.rs\"]"));
     }
 
     #[test]

@@ -1,4 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
 mod common;
 
 use wiremock::matchers::{header, method, path};
@@ -90,10 +89,11 @@ async fn upload_nar_without_filename_still_sends_data() {
 // ── bulletin-clear endpoints ──────────────────────────────────────────────────
 // These endpoints were added in NiFi 2.7.2.
 
-#[cfg(not(feature = "nifi-2-6-0"))]
+#[cfg(feature = "nifi-2-7-2")]
 #[tokio::test]
 async fn clear_flow_analysis_rule_bulletins_returns_cleared_count() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path(
             "/nifi-api/controller/flow-analysis-rules/some-id/bulletins/clear-requests",
@@ -120,10 +120,11 @@ async fn clear_flow_analysis_rule_bulletins_returns_cleared_count() {
     );
 }
 
-#[cfg(not(feature = "nifi-2-6-0"))]
+#[cfg(feature = "nifi-2-7-2")]
 #[tokio::test]
 async fn clear_parameter_provider_bulletins_returns_cleared_count() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path(
             "/nifi-api/controller/parameter-providers/some-id/bulletins/clear-requests",
@@ -150,10 +151,11 @@ async fn clear_parameter_provider_bulletins_returns_cleared_count() {
     );
 }
 
-#[cfg(not(feature = "nifi-2-6-0"))]
+#[cfg(feature = "nifi-2-7-2")]
 #[tokio::test]
 async fn clear_registry_client_bulletins_returns_cleared_count() {
     let mock_server = MockServer::start().await;
+    common::mount_version(&mock_server, "2.7.2").await;
     Mock::given(method("POST"))
         .and(path(
             "/nifi-api/controller/registry-clients/some-id/bulletins/clear-requests",

@@ -4,12 +4,13 @@ use semver::Version;
 use serde::Deserialize;
 
 use crate::error::{
-    EndpointNotAvailableSnafu, InvalidServerVersionSnafu, QueryParamNotAvailableSnafu,
+    InvalidServerVersionSnafu, UnsupportedEndpointSnafu, UnsupportedQueryParamSnafu,
 };
 use crate::{NifiClient, NifiError};
 
-/// Newest NiFi version, as major and minor, that the generated code covers.
-const NEWEST_KNOWN: (u64, u64) = (2, 13);
+// `NEWEST_KNOWN`: the newest NiFi version, as major and minor, that the generated
+// code covers.
+include!(concat!(env!("OUT_DIR"), "/newest.rs"));
 
 /// A run of NiFi versions, as major and minor. A patch release does not change
 /// the API.
@@ -148,6 +149,9 @@ impl NifiClient {
     }
 
     /// Check that the server has an endpoint. `endpoint` is `"METHOD /path"`.
+    ///
+    /// Unused if the enabled features leave only endpoints that every version has.
+    #[allow(dead_code)]
     pub(crate) async fn require_endpoint(
         &self,
         endpoint: &'static str,
@@ -157,7 +161,7 @@ impl NifiClient {
         if ranges.iter().any(|r| r.contains(&server_version)) {
             return Ok(());
         }
-        EndpointNotAvailableSnafu {
+        UnsupportedEndpointSnafu {
             endpoint,
             server_version,
             available: describe(ranges),
@@ -176,7 +180,7 @@ impl NifiClient {
         if ranges.iter().any(|r| r.contains(&server_version)) {
             return Ok(());
         }
-        QueryParamNotAvailableSnafu {
+        UnsupportedQueryParamSnafu {
             endpoint,
             param,
             server_version,
@@ -185,6 +189,16 @@ impl NifiClient {
         .fail()
     }
 }
+
+/// API that is newer than the enabled features does not exist.
+///
+/// ```compile_fail,E0599
+/// # async fn example(client: nifi_rust_client::NifiClient) {
+/// client.connectors();
+/// # }
+/// ```
+#[cfg(all(doctest, not(feature = "nifi-2-9-0")))]
+struct NewerApiDoesNotCompile;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::unwrap_in_result)]

@@ -186,6 +186,16 @@ fn emit_struct(
                 &merge_variants(index, &ranges, values),
                 index.feature(since).as_deref(),
             );
+            // The struct derives `Default`. Like a required `String`, the enum of a
+            // required field starts out empty.
+            let enum_name = field_enum_name(name, field_name);
+            if rust_ty == enum_name {
+                enums.push_str(&format!(
+                    "impl Default for {enum_name} {{\n    \
+                     /// The empty string, which is no valid value.\n    \
+                     fn default() -> Self {{ Self::Unknown(String::new()) }}\n}}\n\n"
+                ));
+            }
         }
     }
     out.push_str("}\n\n");

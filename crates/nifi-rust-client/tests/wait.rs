@@ -1,5 +1,3 @@
-#![cfg(not(feature = "dynamic"))]
-
 mod common;
 
 use std::time::Duration;
@@ -1406,4 +1404,52 @@ async fn pg_controller_services_enabled_times_out_while_valid_disabled() {
         }
         other => panic!("expected Timeout, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn pg_controller_services_reaches_disabled() {
+    let mock_server = MockServer::start().await;
+
+    // First poll: one service still DISABLING. Second: all DISABLED.
+    Mock::given(method("GET"))
+        .and(path(
+            "/nifi-api/flow/process-groups/pg-1/controller-services",
+        ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "controllerServices": [
+                { "component": { "state": "DISABLED", "validationStatus": "VALID" } },
+                { "component": { "state": "DISABLING", "validationStatus": "VALID" } }
+            ]
+        })))
+        .up_to_n_times(1)
+        .mount(&mock_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/nifi-api/flow/process-groups/pg-1/controller-services",
+        ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "controllerServices": [
+                { "component": { "state": "DISABLED", "validationStatus": "VALID" } },
+                { "component": { "state": "DISABLED", "validationStatus": "VALID" } }
+            ]
+        })))
+        .mount(&mock_server)
+        .await;
+
+    let client = common::client(&mock_server);
+
+    let entity = wait::process_group_controller_services_state(
+        &client,
+        "pg-1",
+        ControllerServiceTargetState::Disabled,
+        fast_config(1000),
+    )
+    .await
+    .unwrap();
+    assert!(entity.controller_services.is_some());
 }

@@ -92,7 +92,7 @@ pub enum NifiError {
 
     /// The server does not have this endpoint. The request was not sent.
     #[snafu(display("{endpoint} is not available in NiFi {server_version}, only in {available}"))]
-    EndpointNotAvailable {
+    UnsupportedEndpoint {
         /// Method and path, for example `GET /connectors/{id}`.
         endpoint: String,
         /// Version of the server.
@@ -106,7 +106,7 @@ pub enum NifiError {
     #[snafu(display(
         "Query parameter {param} of {endpoint} is not available in NiFi {server_version}, only in {available}"
     ))]
-    QueryParamNotAvailable {
+    UnsupportedQueryParam {
         /// Method and path, for example `GET /flow/metrics/{producer}`.
         endpoint: String,
         /// Name of the parameter in the URL.
@@ -115,58 +115,6 @@ pub enum NifiError {
         server_version: semver::Version,
         /// The versions that have it, for example `2.9 or newer`.
         available: String,
-    },
-
-    /// The detected NiFi version is not compiled into this client build.
-    ///
-    /// Enable the matching `nifi-x-y-z` feature flag or use the `dynamic` feature.
-    #[snafu(display("NiFi version {detected} is not supported by this client build"))]
-    UnsupportedVersion {
-        /// The version string returned by the NiFi server.
-        detected: String,
-    },
-
-    /// The requested endpoint does not exist in the active NiFi version.
-    ///
-    /// Occurs in dynamic mode when the server version predates a given endpoint.
-    #[snafu(display("Endpoint {endpoint} is not available in NiFi {version}"))]
-    UnsupportedEndpoint {
-        /// The path of the unsupported endpoint.
-        endpoint: String,
-        /// The NiFi version that lacks the endpoint.
-        version: String,
-    },
-
-    /// A response enum field contained a variant not known to this client build.
-    ///
-    /// Currently unused: the client never returns this error. Dynamic-mode DTOs
-    /// keep unknown enum values as strings.
-    #[snafu(display(
-        "Enum variant '{variant}' of type '{type_name}' is not supported in NiFi {version}"
-    ))]
-    UnsupportedEnumVariant {
-        /// The raw wire value of the unrecognised variant.
-        variant: String,
-        /// The Rust type name of the enum.
-        type_name: String,
-        /// The NiFi version that produced the variant.
-        version: String,
-    },
-
-    /// A query parameter the caller set is not supported by the detected NiFi
-    /// server version. Only returned in dynamic mode.
-    #[snafu(display(
-        "Query parameter '{param}' on endpoint '{endpoint}' is not supported in NiFi {detected_version} (supported in: {supported_in:?})"
-    ))]
-    UnsupportedQueryParam {
-        /// `"METHOD /path"` form, e.g. `"GET /flow/metrics/{producer}"`.
-        endpoint: &'static str,
-        /// Wire name of the query parameter.
-        param: &'static str,
-        /// Version the server reported.
-        detected_version: String,
-        /// Versions in which this parameter is supported.
-        supported_in: Vec<String>,
     },
 
     /// A required `Option<T>` field was absent when an end-user called
@@ -296,10 +244,10 @@ mod tests {
     #[test]
     fn unsupported_query_param_variant_renders() {
         let err = NifiError::UnsupportedQueryParam {
-            endpoint: "GET /flow/metrics/{producer}",
-            param: "registries",
-            detected_version: "2.6.0".to_string(),
-            supported_in: vec!["2.8.0".to_string(), "2.9.0".to_string()],
+            endpoint: "GET /flow/metrics/{producer}".to_string(),
+            param: "registries".to_string(),
+            server_version: semver::Version::new(2, 6, 0),
+            available: "2.8 or newer".to_string(),
         };
         assert!(!err.is_retryable());
         assert_eq!(err.status_code(), None);

@@ -2,8 +2,8 @@ use crate::layout::RepoLayout;
 use crate::plan::FileEdit;
 use crate::util::version_to_feature;
 
-/// Patch the client crate's `Cargo.toml` `[features]` section to include all version features,
-/// a `default` pointing to the latest, and an empty `dynamic`.
+/// Set the version features in the client crate's `Cargo.toml`. Each one enables
+/// the one before it, and `default` is the newest. `versions` are oldest first.
 pub fn patch_client_cargo_features(toml_str: &str, versions: &[&str]) -> String {
     let mut doc = toml_str
         .parse::<toml_edit::DocumentMut>()
@@ -16,61 +16,13 @@ pub fn patch_client_cargo_features(toml_str: &str, versions: &[&str]) -> String 
         .as_table_mut()
         .expect("[features] is a table");
 
+    let list = |items: Option<String>| toml_edit::value(items.iter().collect::<toml_edit::Array>());
+    let mut previous = None;
     for version in versions {
-        let key = version_to_feature(version);
-        if !features.contains_key(&key) {
-            features.insert(&key, toml_edit::value(toml_edit::Array::new()));
-        }
+        let feature = version_to_feature(version);
+        features.insert(&feature, list(previous.replace(feature.clone())));
     }
-
-    if let Some(latest) = versions.last() {
-        let mut arr = toml_edit::Array::new();
-        arr.push(version_to_feature(latest).as_str());
-        features.insert("default", toml_edit::value(arr));
-    }
-
-    // The `dynamic` feature is independent of the version features. Its list
-    // is empty on purpose: dynamic mode always reads every spec from disk,
-    // whichever version features are enabled.
-    features.insert("dynamic", toml_edit::value(toml_edit::Array::new()));
-
-    features.sort_values();
-    doc.to_string()
-}
-
-/// Patch the integration tests crate's `Cargo.toml` `[features]` section to forward version
-/// features to the client crate dependency.
-pub fn patch_tests_cargo_features(toml_str: &str, versions: &[&str]) -> String {
-    let mut doc = toml_str
-        .parse::<toml_edit::DocumentMut>()
-        .expect("valid Cargo.toml");
-
-    if !doc.contains_key("features") {
-        doc["features"] = toml_edit::Item::Table(toml_edit::Table::new());
-    }
-    let features = doc["features"]
-        .as_table_mut()
-        .expect("[features] is a table");
-
-    for version in versions {
-        let key = version_to_feature(version);
-        if !features.contains_key(&key) {
-            let mut arr = toml_edit::Array::new();
-            arr.push(format!("nifi-rust-client/{key}").as_str());
-            features.insert(&key, toml_edit::value(arr));
-        }
-    }
-
-    if let Some(latest) = versions.last() {
-        let mut arr = toml_edit::Array::new();
-        arr.push(version_to_feature(latest).as_str());
-        features.insert("default", toml_edit::value(arr));
-    }
-
-    // The `dynamic` feature forwards to the client crate.
-    let mut dynamic_arr = toml_edit::Array::new();
-    dynamic_arr.push("nifi-rust-client/dynamic");
-    features.insert("dynamic", toml_edit::value(dynamic_arr));
+    features.insert("default", list(previous));
 
     features.sort_values();
     doc.to_string()
@@ -85,19 +37,6 @@ pub fn emit_cargo_features_client(
     let patched = patch_client_cargo_features(current_toml, versions);
     vec![FileEdit::Overwrite {
         path: layout.client_cargo_toml.clone(),
-        content: patched,
-    }]
-}
-
-/// Returns a `FileEdit::Overwrite` for the tests crate's Cargo.toml.
-pub fn emit_cargo_features_tests(
-    layout: &RepoLayout,
-    current_toml: &str,
-    versions: &[&str],
-) -> Vec<FileEdit> {
-    let patched = patch_tests_cargo_features(current_toml, versions);
-    vec![FileEdit::Overwrite {
-        path: layout.tests_cargo_toml.clone(),
         content: patched,
     }]
 }
@@ -122,17 +61,6 @@ mod tests {
     }
 
     #[test]
-    fn emit_cargo_features_tests_returns_overwrite() {
-        let layout = RepoLayout::from_workspace_root(Path::new("/fake"));
-        let toml = "[package]\nname = \"nifi-integration-tests\"\n";
-        let edits = super::emit_cargo_features_tests(&layout, toml, &["2.8.0"]);
-        assert_eq!(edits.len(), 1);
-        assert!(matches!(&edits[0], FileEdit::Overwrite { path, .. }
-            if *path == Path::new("/fake/tests/Cargo.toml")
-        ));
-    }
-
-    #[test]
     fn test_patch_client_cargo_features_adds_section() {
         let toml = "[package]\nname = \"nifi-rust-client\"\n";
         let result = patch_client_cargo_features(toml, &["2.8.0"]);
@@ -149,45 +77,28 @@ mod tests {
     }
 
     #[test]
-    fn test_patch_client_cargo_features_bumps_default_to_latest() {
-        let toml = "[package]\nname = \"nifi-rust-client\"\n\n[features]\ndefault = [\"nifi-2-8-0\"]\nnifi-2-8-0 = []\n";
-        let result = patch_client_cargo_features(toml, &["2.8.0", "2.9.0"]);
-        assert!(result.contains("default = [\"nifi-2-9-0\"]"));
-        assert!(result.contains("nifi-2-8-0 = []"));
-        assert!(result.contains("nifi-2-9-0 = []"));
-    }
-
-    #[test]
-    fn test_patch_client_cargo_features_includes_dynamic() {
+    fn each_version_enables_the_previous_one() {
         let toml = "[package]\nname = \"nifi-rust-client\"\n";
-        let result = patch_client_cargo_features(toml, &["2.7.2", "2.8.0"]);
-        // dynamic is independent of the version features, so it is always empty
-        assert!(result.contains("dynamic = []"));
+        let result = patch_client_cargo_features(toml, &["2.6.0", "2.9.0", "2.10.0"]);
+        for line in [
+            "default = [\"nifi-2-10-0\"]",
+            "nifi-2-10-0 = [\"nifi-2-9-0\"]",
+            "nifi-2-9-0 = [\"nifi-2-6-0\"]",
+            "nifi-2-6-0 = []",
+        ] {
+            assert!(result.contains(line), "missing {line} in:\n{result}");
+        }
     }
 
     #[test]
-    fn test_patch_client_cargo_features_dynamic_updates_with_new_version() {
-        let toml = "[package]\nname = \"nifi-rust-client\"\n\n[features]\ndefault = [\"nifi-2-8-0\"]\nnifi-2-7-2 = []\nnifi-2-8-0 = []\ndynamic = [\"nifi-2-7-2\", \"nifi-2-8-0\"]\n";
-        let result = patch_client_cargo_features(toml, &["2.7.2", "2.8.0", "2.9.0"]);
-        assert!(result.contains("default = [\"nifi-2-9-0\"]"));
-        assert!(result.contains("nifi-2-9-0 = []"));
-        // dynamic is always empty, even if the old file listed versions
-        assert!(result.contains("dynamic = []"));
-    }
-
-    #[test]
-    fn test_patch_tests_cargo_features_adds_forwarding() {
-        let toml = "[package]\nname = \"nifi-integration-tests\"\n";
-        let result = patch_tests_cargo_features(toml, &["2.8.0"]);
-        assert!(result.contains("[features]"));
-        assert!(result.contains("default = [\"nifi-2-8-0\"]"));
-        assert!(result.contains("nifi-2-8-0 = [\"nifi-rust-client/nifi-2-8-0\"]"));
-    }
-
-    #[test]
-    fn test_patch_tests_cargo_features_includes_dynamic() {
-        let toml = "[package]\nname = \"nifi-integration-tests\"\n";
-        let result = patch_tests_cargo_features(toml, &["2.7.2", "2.8.0"]);
-        assert!(result.contains("dynamic = [\"nifi-rust-client/dynamic\"]"));
+    fn adding_a_version_extends_the_chain() {
+        let old = patch_client_cargo_features("[features]\n", &["2.6.0", "2.9.0"]);
+        let result = patch_client_cargo_features(&old, &["2.6.0", "2.9.0", "2.10.0"]);
+        assert!(result.contains("default = [\"nifi-2-10-0\"]"), "{result}");
+        assert!(
+            result.contains("nifi-2-10-0 = [\"nifi-2-9-0\"]"),
+            "{result}"
+        );
+        assert_eq!(result.matches("nifi-2-9-0 = ").count(), 1, "{result}");
     }
 }
