@@ -1,4 +1,4 @@
-//! URL helpers for generated code.
+//! URL helpers for generated code and `Debug` output.
 //!
 //! Path parameters are arbitrary strings and may come from untrusted input. The
 //! generated code encodes each one, so a `/` or `?` in the value cannot change
@@ -47,6 +47,19 @@ pub fn encode_path_multi_segment(s: &str) -> String {
 /// the endpoint that is called.
 pub(crate) fn has_dot_segment(path: &str) -> bool {
     path.split('/').any(|segment| matches!(segment, "." | ".."))
+}
+
+/// Formats a URL with its password masked.
+pub(crate) struct Redacted<'a>(pub(crate) &'a url::Url);
+
+impl std::fmt::Debug for Redacted<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut url = self.0.clone();
+        if url.password().is_some() && url.set_password(Some("REDACTED")).is_err() {
+            return f.write_str("[REDACTED]");
+        }
+        write!(f, "{:?}", url.as_str())
+    }
 }
 
 #[cfg(test)]

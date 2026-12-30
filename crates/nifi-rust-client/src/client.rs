@@ -12,7 +12,7 @@ use url::Url;
 use crate::NifiError;
 use crate::config::auth::AuthProvider;
 use crate::error::{AuthSnafu, HttpSnafu, api_error};
-use crate::url::has_dot_segment;
+use crate::url::{Redacted, has_dot_segment};
 
 /// `application/octet-stream` MIME type for binary upload bodies.
 const APPLICATION_OCTET_STREAM: &str = "application/octet-stream";
@@ -38,6 +38,7 @@ pub struct NifiClient {
     proxied_entities_chain: Option<String>,
     retry_policy: Option<crate::config::retry::RetryPolicy>,
     request_id_header: Option<String>,
+    has_client_identity: bool,
     auth_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -51,6 +52,7 @@ impl Clone for NifiClient {
             proxied_entities_chain: self.proxied_entities_chain.clone(),
             retry_policy: self.retry_policy.clone(),
             request_id_header: self.request_id_header.clone(),
+            has_client_identity: self.has_client_identity,
             auth_lock: Arc::clone(&self.auth_lock),
         }
     }
@@ -59,7 +61,7 @@ impl Clone for NifiClient {
 impl std::fmt::Debug for NifiClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NifiClient")
-            .field("base_url", &self.base_url)
+            .field("base_url", &Redacted(&self.base_url))
             .field(
                 "auth_provider",
                 &self.auth_provider.as_ref().map(|c| format!("{c:?}")),
@@ -80,6 +82,7 @@ impl NifiClient {
         proxied_entities_chain: Option<String>,
         retry_policy: Option<crate::config::retry::RetryPolicy>,
         request_id_header: Option<String>,
+        has_client_identity: bool,
     ) -> Self {
         Self {
             base_url,
@@ -89,6 +92,7 @@ impl NifiClient {
             proxied_entities_chain,
             retry_policy,
             request_id_header,
+            has_client_identity,
             auth_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -232,7 +236,6 @@ impl NifiClient {
     /// is [`Arc::ptr_eq`] so the token's plaintext bytes never leak into a
     /// non-zeroized heap allocation just to drive the retry decision (audit
     /// follow-up B9.1).
-    #[tracing::instrument(skip_all)]
     async fn with_auth_retry<T, F, Fut>(&self, f: F) -> Result<T, NifiError>
     where
         F: Fn() -> Fut,
@@ -382,9 +385,12 @@ impl NifiClient {
         let mut req = match guard.as_ref() {
             Some(token) => req.bearer_auth(token.as_str()),
             None => {
-                tracing::warn!(
-                    "sending NiFi API request without a bearer token — call login() first"
-                );
+                // With mTLS the client certificate authenticates the request.
+                if !self.has_client_identity {
+                    tracing::warn!(
+                        "sending NiFi API request without a bearer token, call login() first"
+                    );
+                }
                 req
             }
         };
@@ -1022,7 +1028,7 @@ async fn check_status(
     let logged_body = truncate_for_log(&body);
     tracing::debug!(method = %method, path, status = status.as_u16(), body = %logged_body, "NiFi API raw error body");
     let message = extract_error_message(&body);
-    tracing::warn!(method = %method, path, status = status.as_u16(), %message, "NiFi API error");
+    tracing::warn!(method = %method, path, status = status.as_u16(), message = %truncate_for_log(&message), "NiFi API error");
     Err(api_error(status.as_u16(), message))
 }
 
@@ -1083,6 +1089,47 @@ pub fn extract_error_message(body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Clients with a certificate need no bearer token, so its absence is normal.
+    #[tokio::test]
+    async fn client_identity_silences_the_missing_token_warning() {
+        use std::sync::{Arc, Mutex};
+
+        struct CountWarnings(Arc<Mutex<u32>>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CountWarnings {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if *event.metadata().level() == tracing::Level::WARN {
+                    *self.0.lock().unwrap() += 1;
+                }
+            }
+        }
+
+        for (has_client_identity, expected) in [(true, 0), (false, 1)] {
+            use tracing_subscriber::layer::SubscriberExt as _;
+            let warnings = Arc::new(Mutex::new(0));
+            let subscriber =
+                tracing_subscriber::registry().with(CountWarnings(Arc::clone(&warnings)));
+            let _guard = tracing::subscriber::set_default(subscriber);
+
+            let http = reqwest::Client::new();
+            let client = super::NifiClient::from_parts(
+                url::Url::parse("https://nifi.example").unwrap(),
+                http.clone(),
+                None,
+                None,
+                None,
+                None,
+                has_client_identity,
+            );
+            let req = http.get("https://nifi.example");
+            let _ = client.build_request(&super::Method::GET, "/", req).await;
+            assert_eq!(*warnings.lock().unwrap(), expected);
+        }
+    }
+
     /// Pins the invariant the upload helpers rely on: cloning a `bytes::Bytes`
     /// handle is a refcount bump, not a heap allocation. The retry closures in
     /// `post_octet_stream`, `post_void_octet_stream`, `post_multipart`,

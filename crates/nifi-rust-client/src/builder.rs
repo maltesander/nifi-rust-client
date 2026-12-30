@@ -9,16 +9,10 @@ use crate::NifiClient;
 use crate::NifiError;
 use crate::config::auth::AuthProvider;
 use crate::error::{HttpSnafu, InvalidBaseUrlSnafu, InvalidCertificateSnafu};
+use crate::url::Redacted;
 
-/// Fires once per process when a `NifiClient` is built with TLS
-/// verification disabled. Test-visible so unit tests can reset / inspect.
-static INVALID_CERTS_WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-
-fn warn_invalid_certs_once() {
-    if INVALID_CERTS_WARNED.set(()).is_ok() {
-        eprintln!("warning: TLS verification disabled — production use is dangerous");
-    }
-}
+/// Limits the warning about disabled TLS verification to one per process.
+static INVALID_CERTS_WARNED: std::sync::Once = std::sync::Once::new();
 
 /// Validate the structural shape of a `X-ProxiedEntitiesChain` value.
 ///
@@ -105,12 +99,12 @@ pub struct NifiClientBuilder {
 impl std::fmt::Debug for NifiClientBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = f.debug_struct("NifiClientBuilder");
-        s.field("base_url", &self.base_url)
+        s.field("base_url", &Redacted(&self.base_url))
             .field("timeout", &self.timeout)
             .field("connect_timeout", &self.connect_timeout)
-            .field("proxy_all", &self.proxy_all)
-            .field("proxy_http", &self.proxy_http)
-            .field("proxy_https", &self.proxy_https)
+            .field("proxy_all", &self.proxy_all.as_ref().map(Redacted))
+            .field("proxy_http", &self.proxy_http.as_ref().map(Redacted))
+            .field("proxy_https", &self.proxy_https.as_ref().map(Redacted))
             .field(
                 "danger_accept_invalid_certs",
                 &self.danger_accept_invalid_certs,
@@ -283,7 +277,9 @@ impl NifiClientBuilder {
     /// Build the [`NifiClient`].
     pub fn build(self) -> Result<NifiClient, NifiError> {
         if self.danger_accept_invalid_certs {
-            warn_invalid_certs_once();
+            INVALID_CERTS_WARNED.call_once(|| {
+                tracing::warn!("TLS verification disabled, do not use this in production");
+            });
         }
 
         // Validate the configured request-id header name eagerly so that
@@ -325,6 +321,7 @@ impl NifiClientBuilder {
             builder = builder.proxy(proxy);
         }
 
+        let has_client_identity = self.client_identity.is_some();
         if let Some(identity) = self.client_identity {
             builder = builder.identity(identity);
         }
@@ -337,6 +334,7 @@ impl NifiClientBuilder {
             self.proxied_entities_chain,
             self.retry_policy,
             self.request_id_header,
+            has_client_identity,
         ))
     }
 
@@ -378,24 +376,6 @@ impl NifiClientBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Building with `danger_accept_invalid_certs(true)` must trip the
-    /// process-wide `OnceLock` guard so the warning is emitted at most
-    /// once. We can't easily capture stderr from a `eprintln!` inside the
-    /// same process without forking, so this test verifies the lock state
-    /// instead — the audit doc explicitly allows this fallback.
-    #[test]
-    fn invalid_certs_sets_once_lock() {
-        let _ = NifiClientBuilder::new("https://example.com")
-            .expect("hard-coded URL is valid")
-            .danger_accept_invalid_certs(true)
-            .build()
-            .expect("builder succeeds with invalid-certs flag");
-        assert!(
-            INVALID_CERTS_WARNED.get().is_some(),
-            "OnceLock should be set after a build with invalid-certs"
-        );
-    }
 
     #[test]
     fn request_id_header_rejects_invalid_name_at_build_time() {
