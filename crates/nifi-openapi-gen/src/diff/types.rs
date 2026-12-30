@@ -31,7 +31,7 @@ pub(super) fn diff_types(from: &ApiSpec, to: &ApiSpec) -> TypesDiff {
         if !from_map.contains_key(name) {
             added.push(TypeEntry {
                 name: name.to_string(),
-                tags: to_tags.get(name).cloned().unwrap_or_default(),
+                tags: to_tags.get(*name).cloned().unwrap_or_default(),
             });
         } else {
             let from_type = from_map[name];
@@ -51,7 +51,7 @@ pub(super) fn diff_types(from: &ApiSpec, to: &ApiSpec) -> TypesDiff {
         if !to_map.contains_key(name) {
             removed.push(TypeEntry {
                 name: name.to_string(),
-                tags: from_tags.get(name).cloned().unwrap_or_default(),
+                tags: from_tags.get(*name).cloned().unwrap_or_default(),
             });
         }
     }

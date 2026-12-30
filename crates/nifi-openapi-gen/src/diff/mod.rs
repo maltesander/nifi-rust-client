@@ -123,12 +123,8 @@ pub struct TypeChanges {
     pub removed_variants: Vec<String>, // for StringEnum types
 }
 
-// NOTE: `CompositionChanged` (oneOf/anyOf/allOf appearing on a field) is
-// intentionally NOT detected here. The parser's strict `None =>` arm in
-// `parse_field_type` panics on any schema without `type` or `$ref`, which
-// includes composition schemas. A future NiFi spec that introduces
-// composition will surface as a parse-time panic pointing at the exact
-// JSON location, not as a diff entry — that's the desired Phase 1 behavior.
+// There is no variant for composition (oneOf/anyOf/allOf). The parser panics on
+// such schemas, so they never reach the diff.
 #[derive(Serialize, Debug, PartialEq)]
 pub enum FieldChangeKind {
     BecameOptional,
@@ -1175,5 +1171,41 @@ mod tests {
         let diff = compute_diff(&from, &to, "2.7.2", "2.8.0");
         assert!(diff.is_breaking());
         assert_eq!(diff.semver_bump(), SemverBump::Major);
+    }
+
+    #[test]
+    fn added_types_list_the_tags_that_reach_them() {
+        let mut ep =
+            make_endpoint_with_response_type(HttpMethod::Get, "/flow/about", "AboutEntity");
+        let mut param = make_enum_param("detail", &["LOW", "HIGH"]);
+        param.enum_type_name = Some("Detail".to_string());
+        ep.query_params.push(param);
+
+        let type_def = |name: &str, kind: TypeKind| TypeDef {
+            kind,
+            ..make_dto(name, vec![])
+        };
+        let to = make_spec(
+            vec![make_tag("Flow", vec![ep])],
+            vec![
+                // Reached through the envelope only.
+                make_dto("AboutDto", vec![]),
+                type_def(
+                    "AboutEntity",
+                    TypeKind::Entity {
+                        field: "about".to_string(),
+                        inner: "AboutDto".to_string(),
+                    },
+                ),
+                // Reached through a query param only.
+                type_def("Detail", TypeKind::StringEnum(vec!["LOW".to_string()])),
+            ],
+        );
+
+        let diff = compute_diff(&make_spec(vec![], vec![]), &to, "2.7.2", "2.8.0");
+        for entry in &diff.types.added {
+            assert_eq!(entry.tags, ["Flow"], "{}", entry.name);
+        }
+        assert_eq!(diff.types.added.len(), 3);
     }
 }

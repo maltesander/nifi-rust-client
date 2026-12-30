@@ -1,55 +1,44 @@
-//! Type-reachability: associate types with the tag that references them.
+//! Type-reachability: associate types with the tags that refer to them.
 
-use crate::parser::ApiSpec;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-/// Build a mapping from type name to the sorted, deduplicated list of tags that use it.
-///
-/// Walks endpoint request/response types and their fields transitively to
-/// associate types with their API tags.
-pub(super) fn type_tag_index(spec: &ApiSpec) -> HashMap<&str, Vec<String>> {
-    let type_map: HashMap<&str, &crate::parser::TypeDef> = spec
+use crate::emit::types_shared::types_referenced_by_tag;
+use crate::parser::{ApiSpec, FieldType, TypeDef, TypeKind};
+
+/// Map each type name to the sorted list of tags that use it, directly in an
+/// endpoint signature or through the fields of another type.
+pub(super) fn type_tag_index(spec: &ApiSpec) -> HashMap<String, Vec<String>> {
+    let type_map: HashMap<&str, &TypeDef> = spec
         .all_types
         .iter()
         .map(|t| (t.name.as_str(), t))
         .collect();
-    let mut index: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut index: HashMap<String, Vec<String>> = HashMap::new();
 
-    for tag_group in &spec.tags {
-        // Collect direct endpoint types
-        let mut frontier: Vec<&str> = Vec::new();
-        for ep in tag_group.endpoints.iter() {
-            if let Some(t) = &ep.request_type {
-                frontier.push(t.as_str());
-            }
-            if let Some(t) = &ep.response_type {
-                frontier.push(t.as_str());
-            }
-            if let Some(t) = &ep.response_inner {
-                frontier.push(t.as_str());
-            }
-        }
-
-        // Walk fields transitively
-        let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for tag in &spec.tags {
+        let mut frontier: Vec<String> = types_referenced_by_tag(tag).into_iter().collect();
+        let mut visited: HashSet<String> = HashSet::new();
         while let Some(name) = frontier.pop() {
-            if !visited.insert(name) {
+            if !visited.insert(name.clone()) {
                 continue;
             }
-            if let Some(td) = type_map.get(name) {
-                for f in &td.fields {
-                    if let Some(ref_name) = field_type_ref_name(&f.ty) {
-                        frontier.push(ref_name);
-                    }
-                }
+            let Some(type_def) = type_map.get(name.as_str()) else {
+                continue;
+            };
+            if let TypeKind::Entity { inner, .. } = &type_def.kind {
+                frontier.push(inner.clone());
             }
+            let field_refs = type_def
+                .fields
+                .iter()
+                .filter_map(|f| field_type_ref_name(&f.ty));
+            frontier.extend(field_refs.map(String::from));
         }
-
         for name in visited {
-            index.entry(name).or_default().push(tag_group.tag.clone());
+            index.entry(name).or_default().push(tag.tag.clone());
         }
     }
-    // Deduplicate and sort
+
     for tags in index.values_mut() {
         tags.sort();
         tags.dedup();
@@ -57,14 +46,19 @@ pub(super) fn type_tag_index(spec: &ApiSpec) -> HashMap<&str, Vec<String>> {
     index
 }
 
-/// Extract the type name from a field type if it's a named reference.
-fn field_type_ref_name(ty: &crate::parser::FieldType) -> Option<&str> {
-    use crate::parser::FieldType;
+/// The named type inside a field type, if there is one.
+fn field_type_ref_name(ty: &FieldType) -> Option<&str> {
     match ty {
         FieldType::Ref(name) => Some(name.as_str()),
         FieldType::List(inner) | FieldType::Opt(inner) | FieldType::Map(inner) => {
             field_type_ref_name(inner)
         }
-        _ => None,
+        FieldType::Str
+        | FieldType::DateTimeStr
+        | FieldType::Bool
+        | FieldType::I32
+        | FieldType::I64
+        | FieldType::F64
+        | FieldType::Enum(_) => None,
     }
 }
