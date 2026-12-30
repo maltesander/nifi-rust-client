@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use nifi_rust_client::NifiError;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -22,10 +23,7 @@ async fn get_processor_returns_name_and_type() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let proc = client.processors().get_processor("proc-id").await.unwrap();
 
     assert_eq!(proc.id.as_deref(), Some("proc-id"));
@@ -53,10 +51,7 @@ async fn update_processor_sends_body_and_returns_entity() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ProcessorEntity::default();
     let updated = client
         .processors()
@@ -81,10 +76,7 @@ async fn delete_running_processor_returns_409() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client
         .processors()
         .delete_processor("proc-id", Some("1"), None, None)
@@ -95,9 +87,9 @@ async fn delete_running_processor_returns_409() {
 }
 
 // ── clear_bulletins ───────────────────────────────────────────────────────────
-// Added in NiFi 2.7.2 — gate so nifi-2-6-0 builds stay green.
+// Added in NiFi 2.7.2.
 
-#[cfg(any(feature = "nifi-2-7-2", feature = "nifi-2-8-0"))]
+#[cfg(not(feature = "nifi-2-6-0"))]
 #[tokio::test]
 async fn clear_processor_bulletins_returns_cleared_count() {
     let mock_server = MockServer::start().await;
@@ -113,10 +105,7 @@ async fn clear_processor_bulletins_returns_cleared_count() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ClearBulletinsRequestEntity::default();
     let result = client.processors().clear_bulletins("some-id", &body).await;
 

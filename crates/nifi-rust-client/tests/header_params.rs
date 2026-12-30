@@ -7,7 +7,8 @@
 
 #![cfg(not(feature = "dynamic"))]
 
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -15,6 +16,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 ///
 /// Accessor: `client.connectors()` → `Connectors<'_>`
 /// Signature: `create_asset(&self, id: &str, filename: Option<&str>, data: Vec<u8>)`
+// Connectors were added in NiFi 2.9.0.
+#[cfg(not(any(feature = "nifi-2-6-0", feature = "nifi-2-7-2", feature = "nifi-2-8-0")))]
 #[tokio::test]
 async fn create_asset_forwards_filename_header() {
     let server = MockServer::start().await;
@@ -31,10 +34,7 @@ async fn create_asset_forwards_filename_header() {
         .mount(&server)
         .await;
 
-    let client = NifiClientBuilder::new(&server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&server);
 
     client
         .connectors()
@@ -63,10 +63,7 @@ async fn get_input_content_forwards_range_header() {
         .mount(&server)
         .await;
 
-    let client = NifiClientBuilder::new(&server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&server);
 
     let bytes = client
         .provenanceevents()

@@ -146,7 +146,7 @@ async fn controller_service_run_status_and_state() {
         .await
         .expect("failed to enable controller service");
 
-    // Re-fetch to get the current revision — the service may still be in ENABLING transition.
+    // Re-fetch to get the current revision, the service may still be in ENABLING transition.
     let after_enable = client
         .controller_services()
         .get_controller_service(&svc_id, None)

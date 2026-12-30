@@ -1,13 +1,15 @@
 #![cfg(not(feature = "dynamic"))]
 
+mod common;
+
 use std::time::Duration;
 
+use nifi_rust_client::NifiError;
 use nifi_rust_client::wait::{
     self, ControllerServiceTargetState, ProcessorTargetState, WaitConfig,
 };
-use nifi_rust_client::{NifiClientBuilder, NifiError};
 use serde_json::json;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn fast_config(timeout_ms: u64) -> WaitConfig {
@@ -55,11 +57,7 @@ async fn processor_state_reaches_target() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let entity = wait::processor_state(
         &client,
@@ -81,11 +79,7 @@ async fn processor_state_times_out() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let err = wait::processor_state(
         &client,
@@ -126,11 +120,7 @@ async fn controller_service_state_reaches_target() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let entity = wait::controller_service_state(
         &client,
@@ -154,11 +144,7 @@ async fn controller_service_state_times_out() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let err = wait::controller_service_state(
         &client,
@@ -212,11 +198,7 @@ async fn parameter_context_update_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let entity = wait::parameter_context_update(&client, "ctx-1", "req-1", fast_config(1000))
         .await
@@ -249,11 +231,7 @@ async fn parameter_context_update_reports_failure() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let err = wait::parameter_context_update(&client, "ctx-1", "req-1", fast_config(1000))
         .await
@@ -289,11 +267,7 @@ async fn parameter_context_update_no_cleanup_when_disabled() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let config = WaitConfig {
         timeout: Duration::from_millis(500),
@@ -342,11 +316,7 @@ async fn provenance_query_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let dto = wait::provenance_query(&client, "q-1", fast_config(1000))
         .await
@@ -371,17 +341,13 @@ async fn provenance_query_propagates_fetch_error() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let err = wait::provenance_query(&client, "q-1", fast_config(200))
         .await
         .unwrap_err();
     // Error might be Api(500) (first fetch) or Timeout (if retries keep hitting 500).
-    // Accept both — the exact outcome depends on whether a retry policy is configured
+    // Accept both, the exact outcome depends on whether a retry policy is configured
     // (default is None, so Api(500) is most likely).
     assert!(
         matches!(err, NifiError::Api { status: 500, .. })
@@ -426,11 +392,7 @@ async fn flowfile_drop_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let dto = wait::flowfile_drop(&client, "q-1", "drop-1", fast_config(1000))
         .await
@@ -457,11 +419,7 @@ async fn flowfile_drop_reports_failure() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let err = wait::flowfile_drop(&client, "q-1", "drop-1", fast_config(1000))
         .await
@@ -492,11 +450,7 @@ async fn flowfile_drop_no_cleanup_when_disabled() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let config = WaitConfig {
         timeout: Duration::from_millis(500),
@@ -544,11 +498,7 @@ async fn flowfile_listing_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let dto = wait::flowfile_listing(&client, "q-1", "list-1", fast_config(1000))
         .await
@@ -579,11 +529,7 @@ async fn flowfile_listing_reports_failure() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let err = wait::flowfile_listing(&client, "q-1", "list-1", fast_config(1000))
         .await
@@ -620,11 +566,7 @@ async fn empty_all_connections_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let dto = wait::empty_all_connections(&client, "pg-1", "drop-1", fast_config(1000))
         .await
@@ -655,11 +597,7 @@ async fn empty_all_connections_reports_failure() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let err = wait::empty_all_connections(&client, "pg-1", "drop-1", fast_config(1000))
         .await
@@ -701,11 +639,7 @@ async fn provenance_lineage_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let dto = wait::provenance_lineage(&client, "lin-1", fast_config(1000))
         .await
@@ -751,11 +685,7 @@ async fn processor_verify_config_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let dto = wait::processor_verify_config(&client, "p-1", "req-1", fast_config(1000))
         .await
@@ -788,11 +718,7 @@ async fn processor_verify_config_reports_failure() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let err = wait::processor_verify_config(&client, "p-1", "req-1", fast_config(1000))
         .await
@@ -831,11 +757,7 @@ async fn controller_service_verify_config_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let dto = wait::controller_service_verify_config(&client, "cs-1", "req-1", fast_config(1000))
         .await
@@ -867,11 +789,7 @@ async fn reporting_task_verify_config_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let dto = wait::reporting_task_verify_config(&client, "rt-1", "req-1", fast_config(1000))
         .await
@@ -903,11 +821,7 @@ async fn parameter_provider_verify_config_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let dto = wait::parameter_provider_verify_config(&client, "pp-1", "req-1", fast_config(1000))
         .await
@@ -939,11 +853,7 @@ async fn flow_analysis_rule_verify_config_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let dto = wait::flow_analysis_rule_verify_config(&client, "far-1", "req-1", fast_config(1000))
         .await
@@ -989,11 +899,7 @@ async fn parameter_provider_apply_parameters_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let dto =
         wait::parameter_provider_apply_parameters(&client, "pp-1", "req-1", fast_config(1000))
@@ -1027,11 +933,7 @@ async fn parameter_provider_apply_parameters_reports_failure() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let err =
         wait::parameter_provider_apply_parameters(&client, "pp-1", "req-1", fast_config(1000))
@@ -1081,11 +983,7 @@ async fn versioned_flow_update_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let entity = wait::versioned_flow_update(&client, "req-1", fast_config(1000))
         .await
@@ -1116,11 +1014,7 @@ async fn versioned_flow_update_reports_failure() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let err = wait::versioned_flow_update(&client, "req-1", fast_config(1000))
         .await
@@ -1157,11 +1051,7 @@ async fn versioned_flow_revert_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let entity = wait::versioned_flow_revert(&client, "req-1", fast_config(1000))
         .await
@@ -1207,11 +1097,7 @@ async fn parameter_context_validation_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let entity = wait::parameter_context_validation(&client, "ctx-1", "req-1", fast_config(1000))
         .await
@@ -1244,11 +1130,7 @@ async fn parameter_context_validation_reports_failure() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let err = wait::parameter_context_validation(&client, "ctx-1", "req-1", fast_config(1000))
         .await
@@ -1285,11 +1167,7 @@ async fn process_group_state_reaches_running() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let entity = wait::process_group_state(
         &client,
@@ -1314,11 +1192,7 @@ async fn process_group_state_running_ignores_invalid() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let entity = wait::process_group_state(
         &client,
@@ -1340,11 +1214,7 @@ async fn process_group_state_times_out_when_never_stops() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let err = wait::process_group_state(
         &client,
@@ -1381,6 +1251,8 @@ async fn pg_controller_services_state_reaches_enabled() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(ResponseTemplate::new(200).set_body_json(cs_list(json!([
             cs("ENABLED", "VALID"),
             cs("ENABLING", "VALID")
@@ -1392,6 +1264,8 @@ async fn pg_controller_services_state_reaches_enabled() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(ResponseTemplate::new(200).set_body_json(cs_list(json!([
             cs("ENABLED", "VALID"),
             cs("ENABLED", "VALID")
@@ -1399,11 +1273,7 @@ async fn pg_controller_services_state_reaches_enabled() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let entity = wait::process_group_controller_services_state(
         &client,
@@ -1427,14 +1297,12 @@ async fn pg_controller_services_empty_list_is_settled() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(ResponseTemplate::new(200).set_body_json(cs_list(json!([]))))
         .mount(&mock_server)
         .await;
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
     let entity = wait::process_group_controller_services_state(
         &client,
         "pg-1",
@@ -1457,6 +1325,8 @@ async fn pg_controller_services_enabled_ignores_invalid() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(ResponseTemplate::new(200).set_body_json(cs_list(json!([
             cs("ENABLED", "VALID"),
             cs("DISABLED", "INVALID")
@@ -1464,11 +1334,7 @@ async fn pg_controller_services_enabled_ignores_invalid() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let entity = wait::process_group_controller_services_state(
         &client,
@@ -1489,17 +1355,15 @@ async fn pg_controller_services_enabled_times_out_while_valid_disabled() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(cs_list(json!([cs("DISABLED", "VALID")]))),
         )
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let err = wait::process_group_controller_services_state(
         &client,

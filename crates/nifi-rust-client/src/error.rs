@@ -2,9 +2,7 @@
 use reqwest::StatusCode;
 use snafu::Snafu;
 
-// Concrete `u16`s mirrored from `StatusCode` so they can appear in `match`
-// arms (which require values, not associated consts). Source of truth is
-// `reqwest::StatusCode`; if a name drifts, this file fails to compile.
+// Status codes as `u16` constants, so they can be used in `match` arms.
 const SC_UNAUTHORIZED: u16 = StatusCode::UNAUTHORIZED.as_u16();
 const SC_FORBIDDEN: u16 = StatusCode::FORBIDDEN.as_u16();
 const SC_NOT_FOUND: u16 = StatusCode::NOT_FOUND.as_u16();
@@ -15,7 +13,7 @@ const SC_SERVER_ERROR_RANGE: std::ops::RangeInclusive<u16> = 500..=599;
 
 /// All errors that can be returned by the NiFi client.
 ///
-/// Variants are `#[non_exhaustive]` — new variants may be added in future releases.
+/// The enum is `#[non_exhaustive]`, new variants may be added in future releases.
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(crate)))]
 #[non_exhaustive]
@@ -48,28 +46,28 @@ pub enum NifiError {
         source: reqwest::Error,
     },
 
-    /// The NiFi server returned HTTP 401 — credentials are missing or expired.
+    /// The NiFi server returned HTTP 401: credentials are missing or expired.
     #[snafu(display("Unauthorized (401): {message}"))]
     Unauthorized {
         /// The error message returned by NiFi.
         message: String,
     },
 
-    /// The NiFi server returned HTTP 403 — the authenticated user lacks permission.
+    /// The NiFi server returned HTTP 403: the authenticated user lacks permission.
     #[snafu(display("Forbidden (403): {message}"))]
     Forbidden {
         /// The error message returned by NiFi.
         message: String,
     },
 
-    /// The NiFi server returned HTTP 404 — the requested resource does not exist.
+    /// The NiFi server returned HTTP 404: the requested resource does not exist.
     #[snafu(display("Not found (404): {message}"))]
     NotFound {
         /// The error message returned by NiFi.
         message: String,
     },
 
-    /// The NiFi server returned HTTP 409 — the request conflicts with current state.
+    /// The NiFi server returned HTTP 409: the request conflicts with current state.
     #[snafu(display("Conflict (409): {message}"))]
     Conflict {
         /// The error message returned by NiFi.
@@ -106,6 +104,9 @@ pub enum NifiError {
     },
 
     /// A response enum field contained a variant not known to this client build.
+    ///
+    /// Currently unused: the client never returns this error. Dynamic-mode DTOs
+    /// keep unknown enum values as strings.
     #[snafu(display(
         "Enum variant '{variant}' of type '{type_name}' is not supported in NiFi {version}"
     ))]
@@ -119,9 +120,7 @@ pub enum NifiError {
     },
 
     /// A query parameter the caller set is not supported by the detected NiFi
-    /// server version. Emitted by dynamic mode (canonical superset codegen)
-    /// when a non-`None` query param exists only in newer versions than the
-    /// server reports via `/flow/about`.
+    /// server version. Only returned in dynamic mode.
     #[snafu(display(
         "Query parameter '{param}' on endpoint '{endpoint}' is not supported in NiFi {detected_version} (supported in: {supported_in:?})"
     ))]
@@ -186,19 +185,47 @@ impl NifiError {
         }
     }
 
-    /// True if this error is likely transient and worth retrying.
+    /// The server's message, for errors created from an HTTP status.
+    pub(crate) fn message(&self) -> Option<&str> {
+        match self {
+            Self::Unauthorized { message }
+            | Self::Forbidden { message }
+            | Self::NotFound { message }
+            | Self::Conflict { message }
+            | Self::Api { message, .. } => Some(message),
+            _ => None,
+        }
+    }
+
+    /// True if the failure is likely transient, so the same call may succeed later.
+    ///
+    /// This covers transport errors and the statuses 408, 429 and 5xx. It does
+    /// not cover responses that are not valid JSON for the expected type, or
+    /// requests that could not be built, because those fail the same way again.
+    ///
+    /// The method does not know which request failed. Before repeating a `POST`
+    /// yourself, consider that NiFi may already have processed it. See
+    /// [`RetryPolicy`](crate::config::retry::RetryPolicy) for the rule the client
+    /// applies.
     pub fn is_retryable(&self) -> bool {
         match self {
-            Self::Http { .. } => true,
+            Self::Http { source } => !source.is_builder() && !is_json_error(source),
             Self::Api { status, .. } => {
                 *status == SC_REQUEST_TIMEOUT
                     || *status == SC_TOO_MANY_REQUESTS
                     || SC_SERVER_ERROR_RANGE.contains(status)
             }
-            Self::Timeout { .. } => false,
             _ => false,
         }
     }
+}
+
+/// True if the response body arrived but did not match the expected JSON type.
+///
+/// `reqwest::Error::is_decode` alone is too broad, it also covers bodies that
+/// were cut off by a connection error.
+fn is_json_error(error: &reqwest::Error) -> bool {
+    std::error::Error::source(error).is_some_and(|s| s.is::<serde_json::Error>())
 }
 
 /// Create the appropriate typed error from an HTTP status code and message.

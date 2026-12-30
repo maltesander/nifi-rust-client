@@ -19,7 +19,7 @@
 #[cfg(feature = "dynamic")]
 fn main() {
     eprintln!(
-        "streaming_download requires a single-version feature, not `dynamic`. The same pattern applies to dynamic mode — call the _stream variant on the resource struct."
+        "streaming_download requires a single-version feature, not `dynamic`. In dynamic mode, call the _stream variant on the resource struct."
     );
 }
 

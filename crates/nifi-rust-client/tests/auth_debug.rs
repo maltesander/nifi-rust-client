@@ -33,3 +33,19 @@ fn static_token_auth_debug_masks_token() {
         "debug output should mark the token REDACTED: {rendered}"
     );
 }
+
+#[test]
+fn builder_and_client_debug_mask_url_passwords() {
+    let proxy = |user: &str| url::Url::parse(&format!("http://{user}:hunter2@proxy:3128")).unwrap();
+    let builder = nifi_rust_client::NifiClientBuilder::new("https://base:hunter2@nifi:8443")
+        .unwrap()
+        .proxy(proxy("all"))
+        .http_proxy(proxy("http"))
+        .https_proxy(proxy("https"));
+    let rendered = format!("{builder:?}");
+    assert!(!rendered.contains("hunter2"), "{rendered}");
+    assert!(rendered.contains("proxy:3128"), "{rendered}");
+
+    let rendered = format!("{:?}", builder.build().unwrap());
+    assert!(!rendered.contains("hunter2"), "{rendered}");
+}

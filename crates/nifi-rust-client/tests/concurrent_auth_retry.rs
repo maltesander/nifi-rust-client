@@ -1,24 +1,11 @@
 #![cfg(not(feature = "dynamic"))]
 
+mod common;
+
 use nifi_rust_client::NifiClientBuilder;
 use nifi_rust_client::config::auth::PasswordAuth;
-use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-fn about_json() -> serde_json::Value {
-    json!({
-        "about": {
-            "title": "NiFi",
-            "version": "2.9.0",
-            "uri": "https://localhost:8443/nifi-api",
-            "contentViewerUrl": "../nifi-content-viewer/",
-            "timezone": "UTC",
-            "buildTag": "nifi-2.9.0",
-            "buildTimestamp": "2024-01-01T00:00:00Z"
-        }
-    })
-}
 
 #[tokio::test]
 async fn concurrent_401s_trigger_single_reauth() {
@@ -37,7 +24,7 @@ async fn concurrent_401s_trigger_single_reauth() {
         .await;
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(about_json()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(common::about_json()))
         .mount(&mock_server)
         .await;
 

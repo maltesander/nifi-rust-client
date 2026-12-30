@@ -122,7 +122,7 @@ async fn closest_resolves_to_lower_on_exact_tie() {
 
 /// Scenario 2: Latest always picks the highest supported minor within the same major
 /// when there is no exact minor match (detected is "between" supported versions).
-/// Using 2.5.5 which has no 2.5.x supported entry — must resolve to LATEST_NIFI_VERSION.
+/// Using 2.5.5 which has no 2.5.x supported entry, so it must resolve to LATEST_NIFI_VERSION.
 #[tokio::test]
 async fn latest_resolves_to_highest_in_major() {
     let mock = MockServer::start().await;

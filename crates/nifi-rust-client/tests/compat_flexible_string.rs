@@ -8,7 +8,8 @@
 
 #![cfg(feature = "dynamic")]
 
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -25,10 +26,7 @@ async fn dynamic_client_on(
         .mount(mock)
         .await;
 
-    let client = NifiClientBuilder::new(&mock.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(mock);
     nifi_rust_client::dynamic::DynamicClient::from_client(client)
         .await
         .unwrap()

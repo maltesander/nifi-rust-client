@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -19,10 +20,7 @@ async fn get_reporting_task_returns_name_and_type() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let task = client
         .reportingtasks()
         .get_reporting_task("task-id")
@@ -37,9 +35,9 @@ async fn get_reporting_task_returns_name_and_type() {
 }
 
 // ── clear_bulletins ───────────────────────────────────────────────────────────
-// Added in NiFi 2.7.2 — gate so nifi-2-6-0 builds stay green.
+// Added in NiFi 2.7.2.
 
-#[cfg(any(feature = "nifi-2-7-2", feature = "nifi-2-8-0"))]
+#[cfg(not(feature = "nifi-2-6-0"))]
 #[tokio::test]
 async fn clear_reporting_task_bulletins_returns_cleared_count() {
     let mock_server = MockServer::start().await;
@@ -55,10 +53,7 @@ async fn clear_reporting_task_bulletins_returns_cleared_count() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ClearBulletinsRequestEntity::default();
     let result = client
         .reportingtasks()

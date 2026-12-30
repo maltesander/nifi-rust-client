@@ -38,7 +38,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 ///     serde_json::from_str(r#""04/27/2026 10:00:00 UTC""#).unwrap();
 /// assert_eq!(&*from_str, "04/27/2026 10:00:00 UTC");
 ///
-/// // JSON integer (NiFi 2.9.0 wire shape — Unix milliseconds)
+/// // JSON integer (NiFi 2.9.0 wire shape, Unix milliseconds)
 /// let from_int: FlexibleString = serde_json::from_str("1777382685086").unwrap();
 /// assert_eq!(&*from_int, "1777382685086");
 /// ```
@@ -160,14 +160,9 @@ impl<'de> Deserialize<'de> for FlexibleString {
             }
         }
 
-        // Audit follow-up A12: `deserialize_any` is unsupported by
-        // non-self-describing formats (bincode, postcard, …) and they fail
-        // the round-trip eagerly. The `Serialize` impl above is
-        // `#[serde(transparent)]`, so binary formats always see a `String`
-        // on the wire — `deserialize_str` is the correct ask there. JSON
-        // (and any other self-describing format) still needs
-        // `deserialize_any` so we can accept either a string or an integer
-        // / float (the whole point of `FlexibleString`).
+        // Accepting both shapes needs `deserialize_any`, which formats such as
+        // bincode do not support. Those always contain a string, because that is
+        // what `Serialize` writes.
         if de.is_human_readable() {
             de.deserialize_any(V)
         } else {
@@ -257,21 +252,8 @@ mod tests {
         assert_eq!(&*v, "xyz");
     }
 
-    /// Audit follow-up A12: a non-self-describing deserializer (`bincode`,
-    /// `postcard`, …) cannot fulfil `deserialize_any`. `FlexibleString`
-    /// previously called `deserialize_any` unconditionally, so any DTO
-    /// containing a `FlexibleString` failed to round-trip through binary
-    /// formats with an "unsupported" error.
-    ///
-    /// Rather than pull in a binary serde format as a dev-dep, this test
-    /// implements a minimal `Deserializer` that:
-    /// 1. Reports `is_human_readable() == false`.
-    /// 2. Returns an error from `deserialize_any` (mimicking bincode).
-    /// 3. Honours `deserialize_string` by delegating to `visit_string`.
-    ///
-    /// Pre-fix the test fails at step 2 because `FlexibleString::Deserialize`
-    /// always asked for `deserialize_any`. Post-fix it succeeds because the
-    /// fix routes non-human-readable formats through `deserialize_string`.
+    /// Binary formats such as `bincode` do not support `deserialize_any`. This
+    /// minimal deserializer behaves like them.
     mod non_self_describing {
         use super::super::FlexibleString;
         use serde::Deserialize;

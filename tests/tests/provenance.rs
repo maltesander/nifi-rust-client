@@ -1,6 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
 /// Integration tests for the Provenance and ProvenanceEvents APIs.
-/// Requires a running NiFi instance — use tests/run.sh to start one.
+/// Requires a running NiFi instance, use tests/run.sh to start one.
 mod helpers;
 
 use nifi_rust_client::types::{
@@ -52,7 +52,7 @@ async fn provenance_search_and_events() {
     // ── let a few flowfiles generate so provenance events exist ───────────────
     tokio::time::sleep(Duration::from_secs(3)).await;
 
-    // ── get_search_options — no data required ─────────────────────────────────
+    // ── get_search_options: no data required ─────────────────────────────────
     client
         .provenance()
         .get_search_options()
@@ -78,17 +78,16 @@ async fn provenance_search_and_events() {
     let query_id = submitted.id.clone().expect("provenance query has no id");
 
     // ── poll until the query finishes ─────────────────────────────────────────
-    let provenance = loop {
-        let p = client
-            .provenance()
-            .get_provenance(&query_id, None, None, Some(false))
-            .await
-            .expect("failed to poll provenance query");
-        if p.finished.unwrap_or(false) || p.percent_completed.unwrap_or(0) >= 100 {
-            break p;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    };
+    let provenance = nifi_rust_client::wait::provenance_query(
+        &client,
+        &query_id,
+        nifi_rust_client::wait::WaitConfig {
+            cleanup: false,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("provenance query did not finish");
 
     // ── fetch a specific event by id if the query returned any ────────────────
     if let Some(event_id) = provenance

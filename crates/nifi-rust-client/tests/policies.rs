@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -21,10 +22,7 @@ async fn get_access_policy_returns_resource_and_action() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let policy = client
         .policies()
         .get_access_policy("policy-id")
@@ -45,7 +43,7 @@ async fn get_access_policy_returns_resource_and_action() {
 async fn get_access_policy_for_resource_preserves_multi_segment_resource() {
     // NiFi's `{resource}` path param is a multi-segment path (it carries
     // `pattern: ".+"` in the spec). Its `/` separators must reach NiFi
-    // intact — they must NOT be percent-encoded to `%2F`, or NiFi won't
+    // intact, they must NOT be percent-encoded to `%2F`, or NiFi won't
     // match the route.
     let mock_server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -63,10 +61,7 @@ async fn get_access_policy_for_resource_preserves_multi_segment_resource() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let policy = client
         .policies()
         .get_access_policy_for_resource("read", "process-groups/root")

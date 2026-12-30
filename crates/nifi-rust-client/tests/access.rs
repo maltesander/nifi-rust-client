@@ -1,5 +1,7 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::{NifiClientBuilder, NifiError};
+mod common;
+
+use nifi_rust_client::NifiError;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -14,10 +16,7 @@ async fn login_stores_token_on_success() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
 
     assert!(client.token().await.is_none());
     client.login("admin", "password").await.unwrap();
@@ -38,10 +37,7 @@ async fn login_returns_auth_error_on_401() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client.login("admin", "wrong").await.unwrap_err();
 
     assert!(
@@ -63,11 +59,7 @@ async fn log_out_returns_ok_on_success() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
     client.access().log_out().await.unwrap();
 }
 
@@ -77,7 +69,7 @@ async fn log_out_returns_ok_on_success() {
 #[tokio::test]
 async fn log_out_complete_treats_302_as_success() {
     let mock_server = MockServer::start().await;
-    // 302 with NO Location header — reqwest returns the 302 response
+    // 302 with NO Location header, reqwest returns the 302 response
     // as-is rather than following, so the helper sees the redirect.
     Mock::given(method("GET"))
         .and(path("/nifi-api/access/logout/complete"))
@@ -86,10 +78,22 @@ async fn log_out_complete_treats_302_as_success() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
     client.access().log_out_complete().await.unwrap();
+}
+
+#[tokio::test]
+async fn login_reports_transient_statuses_as_api_errors() {
+    for (status, transient) in [(429, true), (503, true), (400, false), (403, false)] {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/nifi-api/access/token"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&mock_server)
+            .await;
+        let client = common::client(&mock_server);
+        let err = client.login("admin", "pw").await.unwrap_err();
+        assert_eq!(err.is_retryable(), transient, "status {status}: {err:?}");
+        assert_eq!(matches!(err, NifiError::Auth { .. }), !transient);
+    }
 }

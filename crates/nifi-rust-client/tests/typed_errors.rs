@@ -1,6 +1,7 @@
 #![cfg(not(feature = "dynamic"))]
 #![allow(clippy::panic)]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use nifi_rust_client::NifiError;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -17,10 +18,7 @@ async fn returns_unauthorized_on_401() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client.flow().get_about_info().await.unwrap_err();
     assert!(
         matches!(err, NifiError::Unauthorized { .. }),
@@ -40,10 +38,7 @@ async fn returns_forbidden_on_403() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client.flow().get_about_info().await.unwrap_err();
     assert!(
         matches!(err, NifiError::Forbidden { .. }),
@@ -62,10 +57,7 @@ async fn returns_not_found_on_404() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client.flow().get_about_info().await.unwrap_err();
     assert!(
         matches!(err, NifiError::NotFound { .. }),
@@ -85,10 +77,7 @@ async fn returns_conflict_on_409() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client.flow().get_about_info().await.unwrap_err();
     assert!(
         matches!(err, NifiError::Conflict { .. }),
@@ -108,10 +97,7 @@ async fn returns_api_for_other_status_codes() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let err = client.flow().get_about_info().await.unwrap_err();
     assert!(
         matches!(err, NifiError::Api { status: 503, .. }),

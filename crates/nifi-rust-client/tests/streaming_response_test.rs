@@ -1,8 +1,9 @@
 #![cfg(not(feature = "dynamic"))]
 
+mod common;
+
 use bytes::Bytes;
 use futures_util::StreamExt;
-use nifi_rust_client::NifiClientBuilder;
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -26,10 +27,7 @@ async fn stream_chunks_concat_match_payload() {
         .mount(&server)
         .await;
 
-    let client = NifiClientBuilder::new(&server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&server);
 
     let mut stream = client
         .controller()
@@ -66,10 +64,7 @@ async fn stream_forwards_range_header_and_accepts_206() {
         .mount(&server)
         .await;
 
-    let client = NifiClientBuilder::new(&server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&server);
 
     let mut stream = client
         .provenanceevents()

@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -20,10 +21,7 @@ async fn create_port_transaction_returns_response_code() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .datatransfer()
         .create_port_transaction("input-ports", "port-id")
@@ -50,10 +48,7 @@ async fn extend_input_port_transaction_ttl_returns_response_code() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .datatransfer()
         .extend_input_port_transaction_t_t_l("port-id", "tx-id")
@@ -81,10 +76,7 @@ async fn commit_input_port_transaction_returns_result() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .datatransfer()
         .commit_input_port_transaction("port-id", "tx-id", 12)
@@ -109,10 +101,7 @@ async fn receive_flow_files_sends_octet_stream_and_succeeds() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .datatransfer()
         .receive_flow_files("port-id", "tx-id", b"hello".to_vec())
@@ -138,10 +127,7 @@ async fn extend_output_port_transaction_ttl_returns_response_code() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .datatransfer()
         .extend_output_port_transaction_t_t_l("port-id", "tx-id")
@@ -169,10 +155,7 @@ async fn commit_output_port_transaction_returns_result() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .datatransfer()
         .commit_output_port_transaction("port-id", "tx-id", 12, "abc123checksum")
@@ -197,10 +180,7 @@ async fn transfer_flow_files_succeeds_on_200() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let result = client
         .datatransfer()
         .transfer_flow_files("port-id", "tx-id")

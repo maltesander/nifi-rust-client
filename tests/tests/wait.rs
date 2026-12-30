@@ -137,7 +137,7 @@ async fn process_group_controller_services_state_settles_enable_then_disable() {
 
     // Enable: a service that can't enable (invalid by default) settles as
     // DISABLED+INVALID; a valid one settles ENABLED. Either way the wait
-    // resolves — the point is exercising the real wire shapes (state +
+    // resolves, the point is exercising the real wire shapes (state +
     // validationStatus) against a live server.
     nifi_rust_client::bulk::enable_all_controller_services(&client, &pg_id)
         .await

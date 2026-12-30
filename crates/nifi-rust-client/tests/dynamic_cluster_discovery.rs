@@ -1,20 +1,15 @@
 #![cfg(feature = "dynamic")]
-//! Audit follow-up A8: `DynamicClient::discover_cluster` must not poison
-//! the `cluster_node_id` `OnceCell` on error. A transient failure (e.g. a
-//! 401 during a JWT-refresh window, an unauthorized `/controller/cluster`
-//! endpoint) should leave the cell empty so the next call can retry, not
-//! cache `Some(None)` ("definitively standalone") forever.
+//! A failed cluster discovery must not be cached as "standalone". The next login
+//! has to try again.
 
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[allow(clippy::unwrap_used)]
 async fn build_dynamic_client(mock: &MockServer) -> nifi_rust_client::dynamic::DynamicClient {
-    let client = NifiClientBuilder::new(&mock.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(mock);
     nifi_rust_client::dynamic::DynamicClient::new(client)
 }
 
@@ -25,18 +20,10 @@ fn about_response(version: &str) -> ResponseTemplate {
     }))
 }
 
-/// First `login` call: cluster-summary returns 401 (e.g. mid-rotation token
-/// hiccup). The discovery is silently abandoned, but the `OnceCell` must
-/// stay empty.
-///
-/// Second `login` call: cluster-summary returns success and
-/// `/controller/cluster` returns one connected node. Discovery must retry
-/// and populate `cluster_node_id` with `Some("node-abc")`.
-///
-/// Pre-fix this test fails because the first failed discovery cached
-/// `Some(None)` and the second call's `get_or_init` is a no-op.
+/// The first login gets a 401 from cluster-summary, the second one succeeds and
+/// must find the connected node.
 #[tokio::test]
-async fn cluster_discovery_does_not_poison_oncecell_on_error() {
+async fn cluster_discovery_is_retried_after_an_error() {
     let mock = MockServer::start().await;
 
     // /access/token used by both `login` calls.
@@ -46,7 +33,7 @@ async fn cluster_discovery_does_not_poison_oncecell_on_error() {
         .mount(&mock)
         .await;
 
-    // /flow/about used by version detection (idempotent — both logins hit it).
+    // /flow/about used by version detection (both logins may call it).
     Mock::given(method("GET"))
         .and(path("/nifi-api/flow/about"))
         .respond_with(about_response("2.9.0"))
@@ -88,14 +75,14 @@ async fn cluster_discovery_does_not_poison_oncecell_on_error() {
 
     let dynamic = build_dynamic_client(&mock).await;
 
-    // First login — discovery hits the 401-mount and silently fails.
+    // First login: discovery hits the 401-mount and silently fails.
     dynamic.login("admin", "pw").await.unwrap();
     assert!(
         dynamic.cluster_node_id().is_none(),
         "first failed discovery must NOT cache anything (cell stays empty)"
     );
 
-    // Second login — discovery should retry and succeed, populating the cell.
+    // Second login: discovery should retry and succeed, populating the cell.
     dynamic.login("admin", "pw").await.unwrap();
     assert_eq!(
         dynamic.cluster_node_id(),

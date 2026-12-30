@@ -1,6 +1,7 @@
 #![cfg(not(feature = "dynamic"))]
 
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{header_regex, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -18,13 +19,10 @@ async fn post_multipart_sends_file_part() {
         .mount(&server)
         .await;
 
-    let client = NifiClientBuilder::new(&server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&server);
 
     // Signature: (id, client_id, disconnected_node_acknowledged, group_name,
-    // position_x, position_y, filename, data) — alphabetic-by-wire-name order
+    // position_x, position_y, filename, data), the alphabetic-by-wire-name order
     // for the non-file schema properties.
     let _entity = client
         .processgroups()
@@ -94,10 +92,7 @@ async fn post_multipart_with_fields_sends_each_extra_field_as_own_part() {
         .mount(&server)
         .await;
 
-    let client = NifiClientBuilder::new(&server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&server);
 
     client
         .processgroups()

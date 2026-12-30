@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use nifi_rust_client::types::DiagnosticLevel;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -28,10 +29,7 @@ async fn get_system_diagnostics_returns_heap_and_processor_count() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let diag = client
         .systemdiagnostics()
         .get_system_diagnostics(None, None, None)
@@ -61,10 +59,7 @@ async fn get_system_diagnostics_sends_diagnostic_level_as_verbose() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     client
         .systemdiagnostics()
         .get_system_diagnostics(None, Some(DiagnosticLevel::Verbose), None)

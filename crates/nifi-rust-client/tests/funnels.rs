@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -15,10 +16,7 @@ async fn get_funnel_returns_id() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let funnel = client.funnels().get_funnel("funnel-id").await.unwrap();
 
     assert_eq!(funnel.id.as_deref(), Some("funnel-id"));
@@ -36,10 +34,7 @@ async fn create_funnel_returns_id() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::FunnelEntity::default();
     let funnel = client
         .processgroups()

@@ -47,9 +47,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // provider.authenticate() on any 401 response and retries the failed request.
     let credentials = PasswordAuth::new(&user, &pass);
 
-    // RetryPolicy retries transient errors (408, 429, 500, 502, 503, 504, and
-    // reqwest-level connection failures) with exponential backoff. Max 3
-    // attempts, starting at 100ms, doubling each time, capped at 2s.
+    // Retry transient errors (connection failures, 408, 429 and 5xx) with
+    // exponential backoff. POST requests are only repeated if NiFi has not
+    // processed them. Up to 3 retries, starting at 100ms, doubling, capped at 2s.
     let retry = RetryPolicy {
         max_retries: 3,
         initial_backoff: Duration::from_millis(100),

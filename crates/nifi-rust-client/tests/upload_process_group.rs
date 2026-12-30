@@ -4,11 +4,12 @@
 //! Wiremock coverage for the dynamic upload_process_group endpoint:
 //! asserts that the generated method issues a multipart POST and
 //! deserializes the JSON response into `ProcessGroupEntity`. Body-level
-//! multipart part assertions are awkward in wiremock — end-to-end
+//! multipart part assertions are awkward in wiremock, end-to-end
 //! correctness against a real NiFi is covered by the live integration
 //! smoke pass.
 
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use nifi_rust_client::dynamic::DynamicClient;
 use serde_json::json;
 use wiremock::matchers::{header_regex, method, path};
@@ -22,10 +23,7 @@ async fn dynamic_client_on(mock: &MockServer, version: &str) -> DynamicClient {
         })))
         .mount(mock)
         .await;
-    let client = NifiClientBuilder::new(&mock.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(mock);
     DynamicClient::from_client(client).await.unwrap()
 }
 

@@ -1,5 +1,6 @@
 #![cfg(not(feature = "dynamic"))]
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -24,10 +25,7 @@ async fn get_remote_process_group_returns_target_uri() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let rpg = client
         .remoteprocessgroups()
         .get_remote_process_group("rpg-id")
@@ -42,9 +40,9 @@ async fn get_remote_process_group_returns_target_uri() {
 }
 
 // ── clear_bulletins ───────────────────────────────────────────────────────────
-// Added in NiFi 2.7.2 — gate so nifi-2-6-0 builds stay green.
+// Added in NiFi 2.7.2.
 
-#[cfg(any(feature = "nifi-2-7-2", feature = "nifi-2-8-0"))]
+#[cfg(not(feature = "nifi-2-6-0"))]
 #[tokio::test]
 async fn clear_remote_process_group_bulletins_returns_cleared_count() {
     let mock_server = MockServer::start().await;
@@ -60,10 +58,7 @@ async fn clear_remote_process_group_bulletins_returns_cleared_count() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&mock_server);
     let body = nifi_rust_client::types::ClearBulletinsRequestEntity::default();
     let result = client
         .remoteprocessgroups()

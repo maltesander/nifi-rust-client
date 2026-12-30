@@ -1,6 +1,7 @@
 #![cfg(not(feature = "dynamic"))]
 
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use nifi_rust_client::bulk;
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, method, path};
@@ -22,11 +23,7 @@ async fn start_process_group_sends_running_body() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let result = bulk::start_process_group(&client, "pg-1").await.unwrap();
     assert_eq!(result.id.as_deref(), Some("pg-1"));
@@ -48,11 +45,7 @@ async fn stop_process_group_sends_stopped_body() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let result = bulk::stop_process_group(&client, "pg-1").await.unwrap();
     assert_eq!(result.id.as_deref(), Some("pg-1"));
@@ -76,11 +69,7 @@ async fn enable_all_controller_services_sends_enabled_body() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let result = bulk::enable_all_controller_services(&client, "pg-1")
         .await
@@ -106,11 +95,7 @@ async fn disable_all_controller_services_sends_disabled_body() {
         .mount(&mock_server)
         .await;
 
-    let client = NifiClientBuilder::new(&mock_server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
-    client.set_token("jwt".to_string()).await;
+    let client = common::client_with_token(&mock_server).await;
 
     let result = bulk::disable_all_controller_services(&client, "pg-1")
         .await

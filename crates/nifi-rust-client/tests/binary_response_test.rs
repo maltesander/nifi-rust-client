@@ -1,6 +1,7 @@
 #![cfg(not(feature = "dynamic"))]
 
-use nifi_rust_client::NifiClientBuilder;
+mod common;
+
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -27,10 +28,7 @@ async fn nar_content_returns_bytes() {
         .mount(&server)
         .await;
 
-    let client = NifiClientBuilder::new(&server.uri())
-        .unwrap()
-        .build()
-        .unwrap();
+    let client = common::client(&server);
 
     let bytes = client
         .controller()

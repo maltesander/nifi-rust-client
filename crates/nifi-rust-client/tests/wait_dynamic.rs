@@ -17,7 +17,7 @@ use nifi_rust_client::wait::{
 };
 use nifi_rust_client::{NifiClientBuilder, NifiError};
 use serde_json::json;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn fast_config(timeout_ms: u64) -> WaitConfig {
@@ -88,7 +88,7 @@ async fn controller_service_state_dynamic_reaches_target() {
     let mock_server = MockServer::start().await;
     mount_about(&mock_server).await;
 
-    // First ENABLING, then ENABLED — helper must poll through the transient state.
+    // First ENABLING, then ENABLED. The helper must poll through the transient state.
     Mock::given(method("GET"))
         .and(path("/nifi-api/controller-services/cs-1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -143,7 +143,7 @@ async fn parameter_context_update_dynamic_succeeds_and_cleans_up() {
         .mount(&mock_server)
         .await;
 
-    // cleanup: true — DELETE fires exactly once after poll resolves.
+    // cleanup: true, so DELETE fires exactly once after poll resolves.
     Mock::given(method("DELETE"))
         .and(path(
             "/nifi-api/parameter-contexts/ctx-1/update-requests/req-1",
@@ -765,6 +765,8 @@ async fn pg_controller_services_state_dynamic_reaches_disabled() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "controllerServices": [
                 { "component": { "state": "DISABLED", "validationStatus": "VALID" } },
@@ -778,6 +780,8 @@ async fn pg_controller_services_state_dynamic_reaches_disabled() {
         .and(path(
             "/nifi-api/flow/process-groups/pg-1/controller-services",
         ))
+        .and(query_param("includeAncestorGroups", "false"))
+        .and(query_param("includeDescendantGroups", "true"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "controllerServices": [
                 { "component": { "state": "DISABLED", "validationStatus": "VALID" } },

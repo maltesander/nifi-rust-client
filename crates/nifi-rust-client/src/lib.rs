@@ -69,7 +69,7 @@
 //!
 //! - [`NifiClientBuilder`] — construct a client with timeouts, proxies, TLS
 //!   options, credential providers, and retry policy.
-//! - [`NifiClient`] — the client handle itself; resource accessors like
+//! - [`NifiClient`] — the client handle itself. Resource accessors like
 //!   `.flow()`, `.processors()`, etc. return borrowed resource structs.
 //! - [`NifiError`] — `#[non_exhaustive]` error type with typed variants
 //!   (`Unauthorized`, `Forbidden`, `NotFound`, `Conflict`,
@@ -99,31 +99,22 @@
 //! <!-- NIFI_FEATURE_FLAGS_START -->
 //! | `nifi-2-6-0`, `nifi-2-7-2`, `nifi-2-8-0`, `nifi-2-9-0`, `nifi-2-10-0`, `nifi-2-11-0`, `nifi-2-12-0`, `nifi-2-13-0` | Compile against one NiFi version. The latest version is the default. |
 //! <!-- NIFI_FEATURE_FLAGS_END -->
-//! | `dynamic` | Compile all versions and enable runtime version detection. Pulls in every version feature. |
+//! | `dynamic` | Compile all versions and enable runtime version detection. |
 //!
-//! At least one version feature (or `dynamic`) must be enabled — builds with
-//! none fail at both build-script time and compile time.
+//! At least one version feature (or `dynamic`) must be enabled, otherwise
+//! the build fails.
 
 #![warn(missing_docs)]
 
-// `has_dynamic_or_version` is a rustc-cfg emitted by build.rs whenever it
-// runs successfully with at least one NiFi version feature or the `dynamic`
-// feature enabled. The flag is invisible to users — it isn't a Cargo
-// feature and can't be set externally. If build.rs is ever bypassed
-// entirely (some `cargo doc` / rust-analyzer configurations), the flag is
-// unset and this compile_error! fires with an actionable message. The
-// primary zero-features guard is the runtime check in build.rs itself;
-// this is defence in depth.
+// build.rs sets `has_dynamic_or_version` and reports a missing feature itself.
+// This check covers tools that skip build scripts.
 #[cfg(not(has_dynamic_or_version))]
 compile_error!(
-    "nifi-rust-client requires at least one NiFi feature to be \
-     enabled. Enable one of: `nifi-2-6-0`, `nifi-2-7-2`, \
-     `nifi-2-8-0`, `nifi-2-9-0`, or `dynamic`."
+    "nifi-rust-client requires a NiFi version feature (`nifi-x-y-z`) or the `dynamic` feature"
 );
 
 /// Client builder: configure timeouts, TLS, credentials, and retry before connecting.
 pub mod builder;
-/// One-shot bulk-control helpers for process groups.
 pub mod bulk;
 /// The connected client handle and resource accessor methods.
 pub mod client;
@@ -134,13 +125,11 @@ pub mod compat;
 pub mod config;
 /// Error type returned by all client operations.
 pub mod error;
-/// Pagination helpers for NiFi REST endpoints that support offset/count paging.
+mod mode;
 pub mod pagination;
 mod require;
-/// Streaming byte responses for large binary downloads.
 pub mod streaming;
 mod url;
-/// Polling helpers for state transitions and async queries.
 pub mod wait;
 pub use builder::NifiClientBuilder;
 pub use bytes::Bytes;
