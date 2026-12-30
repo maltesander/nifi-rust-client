@@ -92,12 +92,12 @@ pub fn generate_integration_tests(specs_dir: &Path, out_dir: &Path, config: &Gen
 
 /// Generate CLI subcommand code (clap derive structs + handlers).
 ///
-/// The commands are those of the newest configured version.
+/// The commands cover every configured version, like the methods of the client.
 /// Writes `generated_cli.rs` into `out_dir`.
 pub fn generate_cli(specs_dir: &Path, out_dir: &Path, config: &GenerateConfig) {
-    let all_parsed = load_specs(specs_dir, &config.versions);
-
-    let files = crate::emit::cli::emit_cli(&all_parsed);
+    let canonical = crate::canonical::canonicalize(&load_specs(specs_dir, &config.versions));
+    let overrides = crate::non_additive_overrides::NonAdditiveOverrides::approved();
+    let files = crate::emit::cli::emit_cli(&canonical, &overrides);
     for (filename, content) in files {
         write_generated(&out_dir.join(&filename), &with_header(&content));
     }

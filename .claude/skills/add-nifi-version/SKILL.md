@@ -32,10 +32,10 @@ If no version was given, compare `ls crates/nifi-openapi-gen/specs` with
    | Unknown content type | New variant in `content_type.rs`, then every `match` the compiler reports |
    | Unknown schema type | New arm in `parser.rs` |
 
-   **Removed or renamed API** stays in the client. An approved `EndpointRemoved`, `FieldRemoved` or
-   `QueryParamRemoved` adds "Removed in NiFi x.y.z" to the docs and a check before the request. If
-   something took its place, name it in `replaced_by`, so that the docs link to it. If only the
-   operation ID changed, keep the old method name with `NAMING_OVERRIDES`.
+   **Removed or renamed API** stays in the client and in `nifictl`. An approved `EndpointRemoved`,
+   `FieldRemoved` or `QueryParamRemoved` adds "Removed in NiFi x.y.z" to the docs and a check before
+   the request. If something took its place, name it in `replaced_by`, so that the docs link to it.
+   If only the operation ID changed, keep the old method name with `NAMING_OVERRIDES`.
 
    Never add a `_ =>` arm or edit `fn_names.txt` to silence a panic.
 

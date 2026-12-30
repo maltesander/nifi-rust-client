@@ -5,8 +5,8 @@
 //! version that added it. Everything else that differs between the versions is
 //! checked when a method is called, because features may only ever add API.
 
-mod api;
-mod index;
+pub(crate) mod api;
+pub(crate) mod index;
 mod types;
 
 use std::path::PathBuf;

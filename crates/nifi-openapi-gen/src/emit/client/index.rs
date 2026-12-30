@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::canonical::{CanonicalSpec, VersionSet};
 use crate::non_additive_overrides::{NonAdditiveOverride, NonAdditiveOverrides};
-use crate::parser::{ApiSpec, Endpoint, Field, TypeDef};
+use crate::parser::{ApiSpec, Endpoint, Field, QueryParamType, TypeDef};
 use crate::version_ranges::VersionRanges;
 
-pub(super) struct VersionIndex<'a> {
+pub(crate) struct VersionIndex<'a> {
     /// Supported versions, oldest first.
     pub versions: Vec<String>,
     /// The spec of each version, oldest first.
@@ -21,7 +21,7 @@ pub(super) struct VersionIndex<'a> {
     overrides: &'a NonAdditiveOverrides,
 }
 
-pub(super) struct IndexedEndpoint<'a> {
+pub(crate) struct IndexedEndpoint<'a> {
     pub tag: &'a str,
     /// The endpoint as the newest version that has it declares it, with the query
     /// parameters that only older versions have at the end.
@@ -30,6 +30,9 @@ pub(super) struct IndexedEndpoint<'a> {
     /// Ranges of the query parameters that not every version of the endpoint has,
     /// by name in the URL.
     pub query_param_ranges: BTreeMap<String, VersionRanges>,
+    /// The versions that have the endpoint, as a line of documentation. `None` if
+    /// all of them do.
+    pub version_line: Option<String>,
 }
 
 impl<'a> VersionIndex<'a> {
@@ -161,6 +164,19 @@ impl<'a> VersionIndex<'a> {
                 }
             }
         }
+        // Every value that some version accepts can be sent.
+        for param in &mut endpoint.query_params {
+            let QueryParamType::Enum(values) = &mut param.ty else {
+                continue;
+            };
+            for (_, older) in declared.iter().rev() {
+                let same = older.query_params.iter().find(|p| p.name == param.name);
+                if let Some(QueryParamType::Enum(older)) = same.map(|p| &p.ty) {
+                    let missing: Vec<_> = older.iter().filter(|v| !values.contains(v)).collect();
+                    values.extend(missing.into_iter().cloned());
+                }
+            }
+        }
         // A parameter that some version does not have or require must be possible to
         // leave out.
         for param in &mut endpoint.query_params {
@@ -187,7 +203,8 @@ impl<'a> VersionIndex<'a> {
             } if *method == endpoint.method && *path == endpoint.path => replaced_by.as_deref(),
             _ => None,
         });
-        if let Some(line) = ranges.doc(&self.versions, replaced_by) {
+        let version_line = ranges.doc(&self.versions, replaced_by);
+        if let Some(line) = version_line.clone() {
             endpoint.description = Some(match endpoint.description.take() {
                 Some(description) => format!("{line}\n\n{description}"),
                 None => line,
@@ -221,6 +238,7 @@ impl<'a> VersionIndex<'a> {
             endpoint,
             ranges,
             query_param_ranges,
+            version_line,
         }
     }
 
@@ -255,7 +273,7 @@ impl<'a> VersionIndex<'a> {
 }
 
 /// Add the line about the versions to the documentation of an item.
-pub(super) fn with_version_line(doc: Option<String>, line: Option<String>) -> Option<String> {
+pub(crate) fn with_version_line(doc: Option<String>, line: Option<String>) -> Option<String> {
     match (doc, line) {
         (Some(doc), Some(line)) => {
             let doc = doc.trim_end();

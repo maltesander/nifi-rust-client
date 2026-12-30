@@ -1,29 +1,23 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 
+use crate::canonical::CanonicalSpec;
 use crate::content_type::{RequestBodyKind, ResponseBodyKind};
-use crate::parser::{
-    ApiSpec, Endpoint, HttpMethod, PathParam, QueryParam, QueryParamType, TagGroup,
-};
-use crate::util::format_source;
+use crate::emit::client::api::newest_tag;
+use crate::emit::client::index::{VersionIndex, with_version_line};
+use crate::non_additive_overrides::NonAdditiveOverrides;
+use crate::parser::{Endpoint, HttpMethod, PathParam, QueryParam, QueryParamType, TagGroup};
+use crate::util::{camel_to_snake, format_source};
 
-/// Emit all generated CLI code.
-///
-/// Accepts all parsed specs (sorted oldest → newest). The **latest** spec
-/// drives the endpoint surface; older specs are only used to establish
-/// canonical fn_names that match the client (which
-/// canonicalizes by `(path, method)` using the oldest version's name).
+/// Emit all generated CLI code: the commands for every endpoint that some
+/// supported version has, just like the methods of the client.
 ///
 /// Returns a `Vec<(filename, source)>`, currently a single
 /// `"generated_cli.rs"` file containing all generated CLI code.
-pub fn emit_cli(all_specs: &[(String, ApiSpec)]) -> Vec<(String, String)> {
-    let (_latest_ver, spec) = all_specs
-        .last()
-        .expect("at least one NiFi version must be present");
-
-    // Build canonical fn_name map: (tag, path, method) → canonical fn_name.
-    // The first (oldest) version's fn_name wins so a command name stays
-    // stable when newer specs rename an operation.
-    let canonical = build_canonical_fn_names(all_specs);
+pub fn emit_cli(
+    canonical: &CanonicalSpec,
+    overrides: &NonAdditiveOverrides,
+) -> Vec<(String, String)> {
+    let index = VersionIndex::new(canonical, overrides);
 
     let mut out = String::new();
 
@@ -31,11 +25,9 @@ pub fn emit_cli(all_specs: &[(String, ApiSpec)]) -> Vec<(String, String)> {
     out.push_str("use serde_json::Value;\n\n");
 
     // Collect tags that have at least one emittable endpoint
-    let emittable_tags: Vec<&TagGroup> = spec
-        .tags
-        .iter()
-        .filter(|t| has_emittable_endpoints(t))
-        .collect();
+    let tags = merged_tags(&index);
+    let emittable_tags: Vec<&TagGroup> =
+        tags.iter().filter(|t| has_emittable_endpoints(t)).collect();
 
     // --- GeneratedResource enum ---
     emit_resource_enum(&mut out, &emittable_tags);
@@ -45,40 +37,39 @@ pub fn emit_cli(all_specs: &[(String, ApiSpec)]) -> Vec<(String, String)> {
 
     // --- Per-tag code ---
     for tag in &emittable_tags {
-        emit_tag_code(&mut out, tag, &canonical);
+        emit_tag_code(&mut out, tag);
     }
 
     let formatted = format_source(&out);
     vec![("generated_cli.rs".to_string(), formatted)]
 }
 
-/// Key for canonical fn_name lookup: "tag\0path\0METHOD"
-type CanonicalKey = String;
-
-fn canonical_key(tag: &str, path: &str, method: &HttpMethod) -> CanonicalKey {
-    let m = match method {
-        HttpMethod::Get => "GET",
-        HttpMethod::Post => "POST",
-        HttpMethod::Put => "PUT",
-        HttpMethod::Delete => "DELETE",
-    };
-    format!("{tag}\0{path}\0{m}")
-}
-
-/// Build a map from (tag, path, method) → canonical fn_name.
-/// The canonical name is the fn_name from the oldest version that has the endpoint.
-fn build_canonical_fn_names(all_specs: &[(String, ApiSpec)]) -> HashMap<CanonicalKey, String> {
-    let mut map = HashMap::new();
-    for (_ver, spec) in all_specs {
-        for tag in &spec.tags {
-            for ep in &tag.endpoints {
-                let key = canonical_key(&tag.tag, &ep.path, &ep.method);
-                // First version wins (oldest)
-                map.entry(key).or_insert_with(|| ep.fn_name.clone());
-            }
+/// The tags with the endpoints of all versions, in the order of the newest spec.
+/// What only older versions have comes last.
+fn merged_tags(index: &VersionIndex<'_>) -> Vec<TagGroup> {
+    let mut merged: Vec<TagGroup> = Vec::new();
+    let mut seen = HashSet::new();
+    let newest_first = index.specs.iter().rev().flat_map(|spec| &spec.tags);
+    for ep in newest_first.flat_map(|tag| &tag.endpoints) {
+        if !seen.insert((&ep.path, ep.method.as_str())) {
+            continue;
+        }
+        let indexed = index
+            .endpoints
+            .iter()
+            .find(|i| i.endpoint.path == ep.path && i.endpoint.method == ep.method)
+            .expect("the index has every endpoint");
+        let mut endpoint = indexed.endpoint.clone();
+        endpoint.doc = with_version_line(endpoint.doc, indexed.version_line.clone());
+        match merged.iter_mut().find(|t| t.tag == indexed.tag) {
+            Some(group) => group.endpoints.push(endpoint),
+            None => merged.push(TagGroup {
+                endpoints: vec![endpoint],
+                ..newest_tag(index, indexed.tag).clone()
+            }),
         }
     }
-    map
+    merged
 }
 
 /// Returns true if the tag has any non-form-encoded endpoints.
@@ -139,7 +130,7 @@ fn emit_top_dispatch(out: &mut String, tags: &[&TagGroup]) {
     out.push_str("}\n\n");
 }
 
-fn emit_tag_code(out: &mut String, tag: &TagGroup, canonical: &HashMap<CanonicalKey, String>) {
+fn emit_tag_code(out: &mut String, tag: &TagGroup) {
     let variant_base = resource_name(tag);
 
     out.push_str(&format!("// === {} ===\n\n", variant_base));
@@ -203,7 +194,7 @@ fn emit_tag_code(out: &mut String, tag: &TagGroup, canonical: &HashMap<Canonical
 
     // --- Handler functions ---
     for cmd in &commands {
-        emit_handler(out, tag, cmd, canonical);
+        emit_handler(out, tag, cmd);
     }
 }
 
@@ -276,12 +267,7 @@ fn emit_args_struct(out: &mut String, cmd: &CommandEntry<'_>) {
     out.push_str("}\n\n");
 }
 
-fn emit_handler(
-    out: &mut String,
-    tag: &TagGroup,
-    cmd: &CommandEntry<'_>,
-    canonical: &HashMap<CanonicalKey, String>,
-) {
+fn emit_handler(out: &mut String, tag: &TagGroup, cmd: &CommandEntry<'_>) {
     let ep = cmd.endpoint;
     let handler_name = handler_fn_name(&tag.module_name, &cmd.command_name);
 
@@ -396,10 +382,7 @@ fn emit_handler(
 
     let args_str = call_args.join(", ");
 
-    // Use canonical fn_name (oldest version's name) to match the method of the client.
-    let key = canonical_key(&tag.tag, &ep.path, &ep.method);
-    let method_name = canonical.get(&key).unwrap_or(&ep.fn_name);
-
+    let method_name = &ep.fn_name;
     let call = format!("{api_access}.{method_name}({args_str}).await?");
     let returned = match &ep.response_kind {
         ResponseBodyKind::Json { .. } => {
@@ -501,7 +484,7 @@ fn emit_path_substitution(out: &mut String, ep: &Endpoint) {
             ep.path
         ));
         for pp in &ep.path_params {
-            let placeholder = format!("{{{}}}", pp.name);
+            let placeholder = placeholder(ep, pp);
             let field = rust_ident(&pp.name);
             let encode = if pp.multi_segment {
                 "encode_multi_segment"
@@ -513,6 +496,17 @@ fn emit_path_substitution(out: &mut String, ep: &Endpoint) {
             ));
         }
     }
+}
+
+/// The placeholder of a parameter in the path, with its braces. The path has the
+/// name from the spec, and the parameter has it in snake_case.
+fn placeholder(ep: &Endpoint, param: &PathParam) -> String {
+    ep.path
+        .split('{')
+        .filter_map(|part| Some(part.split_once('}')?.0))
+        .find(|name| camel_to_snake(name) == param.name)
+        .map(|name| format!("{{{name}}}"))
+        .unwrap_or_else(|| panic!("path {} has no placeholder for {}", ep.path, param.name))
 }
 
 /// Emit a fragment that builds `let query_pairs: Vec<(&str, String)>` from
@@ -582,8 +576,9 @@ fn emit_confirm_what_expr(tag_name: &str, path_params: &[PathParam]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canonical::canonicalize;
     use crate::content_type::ResponseBodyKind;
-    use crate::parser::{PathParam, TagGroup};
+    use crate::parser::{ApiSpec, PathParam, TagGroup};
 
     fn make_endpoint(
         method: HttpMethod,
@@ -641,6 +636,13 @@ mod tests {
         }
     }
 
+    fn emit(spec: ApiSpec) -> Vec<(String, String)> {
+        emit_cli(
+            &canonicalize(&[("2.8.0".to_string(), spec)]),
+            &NonAdditiveOverrides::empty(),
+        )
+    }
+
     #[test]
     fn emit_produces_resource_enum() {
         let ep_get = make_endpoint(
@@ -666,7 +668,7 @@ mod tests {
             None,
         );
         let spec = make_spec(vec![make_tag("Processors", vec![ep_get, ep_delete])]);
-        let files = emit_cli(&[("2.8.0".to_string(), spec)]);
+        let files = emit(spec);
 
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].0, "generated_cli.rs");
@@ -704,7 +706,7 @@ mod tests {
             None,
         );
         let spec = make_spec(vec![make_tag("Processors", vec![ep_get, ep_delete])]);
-        let files = emit_cli(&[("2.8.0".to_string(), spec)]);
+        let files = emit(spec);
         let src = &files[0].1;
 
         assert!(
@@ -746,7 +748,7 @@ mod tests {
             Some("ProcessorEntity"),
         );
         let spec = make_spec(vec![make_tag("Processors", vec![ep_put])]);
-        let files = emit_cli(&[("2.8.0".to_string(), spec)]);
+        let files = emit(spec);
         let src = &files[0].1;
 
         assert!(
@@ -766,7 +768,7 @@ mod tests {
     /// The source of the handler for a single endpoint tagged `Flow`.
     fn handler_source(ep: Endpoint) -> String {
         let spec = make_spec(vec![make_tag("Flow", vec![ep])]);
-        let files = emit_cli(&[("2.8.0".to_string(), spec)]);
+        let files = emit(spec);
         let src = &files[0].1;
         let start = src.find("async fn handle_flow_").expect("handler missing");
         src[start..].to_string()
@@ -841,7 +843,7 @@ mod tests {
             None,
         );
         let spec = make_spec(vec![make_tag("Processors", vec![ep_delete])]);
-        let files = emit_cli(&[("2.8.0".to_string(), spec)]);
+        let files = emit(spec);
         let src = &files[0].1;
 
         assert!(
@@ -864,7 +866,7 @@ mod tests {
             Some("ProcessorEntity"),
         );
         let spec = make_spec(vec![make_tag("Processors", vec![ep_put])]);
-        let files = emit_cli(&[("2.8.0".to_string(), spec)]);
+        let files = emit(spec);
         let src = &files[0].1;
 
         let put_start = src

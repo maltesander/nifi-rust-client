@@ -1,9 +1,10 @@
-//! The emitter of the client that covers all NiFi versions, run on small specs in
-//! which API is added, removed, renamed and brought back.
+//! The emitters of the client and the CLI, which cover all NiFi versions, run on
+//! small specs in which API is added, removed, renamed and brought back.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use nifi_openapi_gen::build_api::{GenerateConfig, generate_cli};
 use nifi_openapi_gen::canonical::{CanonicalSpec, canonicalize};
 use nifi_openapi_gen::emit::client::emit_client;
 use nifi_openapi_gen::non_additive_overrides::{NonAdditiveOverride, NonAdditiveOverrides};
@@ -67,7 +68,8 @@ fn base() -> Spec {
         .op("get", "/flow/about", "getAbout", json!({}))
 }
 
-fn canonical(specs: &[(&str, Spec)]) -> CanonicalSpec {
+/// Write the specs to a new directory in the layout of `specs/`.
+fn write_specs(specs: &[(&str, Spec)]) -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "emit-client-{}-{}",
@@ -80,6 +82,11 @@ fn canonical(specs: &[(&str, Spec)]) -> CanonicalSpec {
         std::fs::create_dir_all(dir.join(version)).unwrap();
         std::fs::write(dir.join(version).join("nifi-api.json"), doc.to_string()).unwrap();
     }
+    dir
+}
+
+fn canonical(specs: &[(&str, Spec)]) -> CanonicalSpec {
+    let dir = write_specs(specs);
     let versions: Vec<String> = specs.iter().map(|(v, _)| v.to_string()).collect();
     let loaded = load_specs(&dir, &versions);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -362,6 +369,88 @@ fn structs_can_be_built_with_default_outside_the_crate() {
     let start = types.find("pub struct ThingDto").unwrap();
     assert!(!types[..start].contains("non_exhaustive"), "{types}");
     assert!(types[..start].contains("Default"), "{types}");
+}
+
+/// The generated source of the CLI.
+fn cli(specs: &[(&str, Spec)]) -> String {
+    let dir = write_specs(specs);
+    let config = GenerateConfig::from_specs_dir(&dir);
+    generate_cli(&dir, &dir, &config);
+    let source = std::fs::read_to_string(dir.join("generated_cli.rs")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    flat(&source)
+}
+
+/// Older servers still have it, and the client keeps the method.
+#[test]
+fn cli_keeps_a_removed_endpoint() {
+    let old = base().op("get", "/flow/old", "getOld", json!({}));
+    let source = cli(&[("2.6.0", old), ("2.9.0", base())]);
+    assert!(
+        source.contains(
+            r#"/// Calls getOld. Removed in NiFi 2.9.0. #[command(name = "get-old")] GetOld("#
+        ),
+        "{source}"
+    );
+    assert!(source.contains("client.flow().get_old().await"), "{source}");
+}
+
+#[test]
+fn cli_passes_a_removed_parameter() {
+    let param =
+        |name: &str| json!({ "in": "query", "name": name, "schema": { "type": "boolean" } });
+    let spec = |params: Value| base().op("get", "/flow/x", "getX", json!({ "query": params }));
+    let source = cli(&[
+        ("2.6.0", spec(json!([param("uiOnly"), param("deep")]))),
+        ("2.9.0", spec(json!([param("deep")]))),
+    ]);
+    assert!(
+        source.contains("get_x(args.deep, args.ui_only)"),
+        "{source}"
+    );
+}
+
+/// The client takes an `Option` as soon as one version does.
+#[test]
+fn cli_parameter_that_became_required_stays_optional() {
+    let spec = |required: bool| {
+        let param = json!({ "in": "query", "name": "deep", "required": required,
+                            "schema": { "type": "boolean" } });
+        base().op("get", "/flow/x", "getX", json!({ "query": [param] }))
+    };
+    let source = cli(&[("2.6.0", spec(false)), ("2.9.0", spec(true))]);
+    assert!(source.contains("pub deep: Option<bool>"), "{source}");
+}
+
+#[test]
+fn cli_accepts_the_enum_values_of_all_versions() {
+    let spec = |values: Value| {
+        let param = json!({ "in": "query", "name": "mode",
+                            "schema": { "type": "string", "enum": values } });
+        base().op("get", "/flow/x", "getX", json!({ "query": [param] }))
+    };
+    let source = cli(&[
+        ("2.6.0", spec(json!(["OLD", "BOTH"]))),
+        ("2.9.0", spec(json!(["BOTH", "NEW"]))),
+    ]);
+    assert!(
+        source.contains(r#"value_parser = ["BOTH", "NEW", "OLD"]"#),
+        "{source}"
+    );
+}
+
+/// Path parameters are camelCase in the path and snake_case in Rust.
+#[test]
+fn cli_dry_run_fills_in_every_path_parameter() {
+    let source = cli(&[(
+        "2.6.0",
+        base().op("get", "/flow/{contextId}", "getX", json!({})),
+    )]);
+    assert!(
+        source
+            .contains(r#"replace("{contextId}", &crate::dry_run::encode_segment(&args.context_id"#),
+        "{source}"
+    );
 }
 
 fn real() -> BTreeMap<String, String> {

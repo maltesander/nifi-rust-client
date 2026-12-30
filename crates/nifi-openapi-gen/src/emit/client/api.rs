@@ -45,7 +45,7 @@ pub(super) fn emit_api(index: &VersionIndex<'_>) -> Vec<(String, String)> {
 }
 
 /// Names of a tag, taken from the newest version that has it.
-fn newest_tag<'a>(index: &VersionIndex<'a>, tag: &str) -> &'a TagGroup {
+pub(crate) fn newest_tag<'a>(index: &VersionIndex<'a>, tag: &str) -> &'a TagGroup {
     index
         .specs
         .iter()
