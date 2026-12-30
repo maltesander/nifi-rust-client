@@ -16,7 +16,18 @@ for arg in "$@"; do
     case "$arg" in
         --skip-cleanup) SKIP_CLEANUP=true ;;
         --nifi-version=*) NIFI_VERSION="${arg#--nifi-version=}" ;;
-        --nifi-version) echo "Error: --nifi-version requires a value (e.g. --nifi-version=2.7.2)"; exit 1 ;;
+        --nifi-version) echo "Error: --nifi-version requires a value (e.g. --nifi-version=2.7.2)" >&2; exit 1 ;;
+        --help|-h)
+            echo "Usage: $0 [--nifi-version=X.Y.Z] [--skip-cleanup]"
+            echo ""
+            echo "Starts NiFi in Docker, runs the static and dynamic integration tests, and stops NiFi."
+            echo ""
+            echo "Options:"
+            echo "  --nifi-version=X.Y.Z  NiFi version to test (default: $NIFI_VERSION)"
+            echo "  --skip-cleanup        Leave NiFi running after the tests"
+            exit 0
+            ;;
+        *) echo "Error: unknown argument: $arg (see --help)" >&2; exit 1 ;;
     esac
 done
 
@@ -86,10 +97,12 @@ run_tests() {
 
 # ── Certificates ─────────────────────────────────────────────────────────────
 
-if [[ ! -f "$CERTS_DIR/keystore.p12" ]]; then
-    "$SCRIPT_DIR/scripts/generate-certs.sh"
-else
+# Reuse the certificates only if they are complete and valid for another day.
+if [[ -f "$CERTS_DIR/keystore.p12" && -f "$CERTS_DIR/truststore.p12" ]] &&
+        openssl x509 -checkend 86400 -noout -in "$CERTS_DIR/server.crt" >/dev/null 2>&1; then
     echo "--- Reusing existing certificates in tests/scripts/certs/"
+else
+    "$SCRIPT_DIR/scripts/generate-certs.sh"
 fi
 
 # ── Phase 1: Static tests ───────────────────────────────────────────────────

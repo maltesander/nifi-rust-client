@@ -15,7 +15,7 @@ set -euo pipefail
 NIFI_URL="${NIFI_URL:-https://localhost:8443}"
 NIFI_USERNAME="${NIFI_USERNAME:-admin}"
 NIFI_PASSWORD="${NIFI_PASSWORD:-adminpassword123}"
-# UUID v3 of "admin" — must match SINGLE_USER_CREDENTIALS_USERNAME in docker-compose.yml
+# UUID v3 of "admin". It must match SINGLE_USER_CREDENTIALS_USERNAME in docker-compose.yml
 ADMIN_USER_ID="21232f29-7a57-35a7-8389-4a0e4a801fc3"
 
 # Login and get JWT token.
@@ -29,7 +29,7 @@ if [ -z "${TOKEN}" ]; then
 fi
 
 # Create a policy; silently ignore 409 Conflict (policy already exists).
-# HTTP 400 means the resource path is not valid in this NiFi version — skip it silently.
+# HTTP 400 means the resource path is not valid in this NiFi version, so skip it.
 # This handles version differences (e.g. /controller-services only exists in NiFi 2.8+).
 create_policy() {
     local resource="$1"
@@ -59,24 +59,24 @@ create_policy() {
 
 echo "--- Bootstrapping NiFi authorization policies..."
 
-# System diagnostics — required by connect() and readonly tests.
+# System diagnostics, needed by connect() and readonly tests.
 create_policy "/system" "read"
 
-# Resources listing — required by readonly tests.
+# Resources listing, needed by readonly tests.
 create_policy "/resources" "read"
 
-# Site-to-site — required by readonly tests.
+# Site-to-site, needed by readonly tests.
 create_policy "/site-to-site" "read"
 
-# Counters — required by readonly tests.
+# Counters, needed by readonly tests.
 create_policy "/counters" "read"
 create_policy "/counters" "write"
 
-# Provenance — required by provenance tests.
+# Provenance, needed by provenance tests.
 create_policy "/provenance" "read"
 create_policy "/provenance" "write"
 
-# Root process group — required by all component CRUD tests (funnels, processors, etc.).
+# Root process group, needed by all component CRUD tests (funnels, processors, etc.).
 # The root PG UUID is random, so we resolve it here at runtime.
 ROOT_PG_ID=$(curl -sk \
     -H "Authorization: Bearer ${TOKEN}" \
@@ -86,22 +86,22 @@ echo "    Root process group: ${ROOT_PG_ID}"
 create_policy "/process-groups/${ROOT_PG_ID}" "read"
 create_policy "/process-groups/${ROOT_PG_ID}" "write"
 
-# Data access (queue listing/drop, provenance event content) — cascades to all components
+# Data access (queue listing/drop, provenance event content). Applies to all components
 # inside the root process group, including any nested PGs created during tests.
 create_policy "/data/process-groups/${ROOT_PG_ID}" "read"
 create_policy "/data/process-groups/${ROOT_PG_ID}" "write"
 
-# Provenance data access (view provenance events per component) — cascades to all components.
+# Provenance data access (view provenance events per component). Applies to all components.
 # This is separate from /data/ which covers flowfile content; /provenance-data/ controls
 # visibility of provenance events in query results.
 create_policy "/provenance-data/process-groups/${ROOT_PG_ID}" "read"
 create_policy "/provenance-data/process-groups/${ROOT_PG_ID}" "write"
 
-# Parameter contexts — required by parameter context tests.
+# Parameter contexts, needed by parameter context tests.
 create_policy "/parameter-contexts" "read"
 create_policy "/parameter-contexts" "write"
 
-# Controller services — required by controller service CRUD tests.
+# Controller services, needed by controller service CRUD tests.
 create_policy "/controller-services" "read"
 create_policy "/controller-services" "write"
 
