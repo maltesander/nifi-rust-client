@@ -24,7 +24,7 @@ def check(name, ok, r=None):
     if not ok:
         bad += 1
         if r is not None: print(f"      rc={r.returncode}\n      out={r.stdout[:600]}\n      err={r.stderr[:900]}")
-def ok(name, r, cond=lambda r: True): 
+def ok(name, r, cond=lambda r: True):
     check(name, r.returncode == 0 and cond(r), r); return r
 def rc(name, r, code, text=""): check(f"{name} (exit {code})", r.returncode == code and text in r.stderr, r); return r
 J = lambda r: json.loads(r.stdout)
@@ -100,7 +100,7 @@ ok("start copy again", run("ops", "start-pg", I, "--wait"))
 bads = tmp/"bad.json"; bads.write_text("{")
 check("bad snapshot fails before stopping", run("flow", "replace", I, str(bads), "--stop-first", "--yes").returncode != 0 and pg_counts(I)[0] == 1)
 r = ok("replace --stop-first --dry-run", run("--dry-run", "flow", "replace", I, str(snap), "--stop-first")); check("dry-run left it running", pg_counts(I)[0] == 1)
-ok("replace --stop-first", run("flow", "replace", I, str(snap), "--stop-first", "--yes")); 
+ok("replace --stop-first", run("flow", "replace", I, str(snap), "--stop-first", "--yes"));
 time.sleep(2); check("running after replace", pg_counts(I)[0] == 1)
 # -- async requests and text
 pc = J(run("parameter-contexts", "create-parameter-context", *body({"revision": {"version": 0}, "component": {"name": "live-" + uuid.uuid4().hex[:6], "parameters": []}})))
