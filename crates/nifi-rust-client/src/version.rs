@@ -7,6 +7,7 @@ use serde::Deserialize;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
+use crate::client::truncate_for_log;
 use crate::error::{
     AuthSnafu, InvalidServerVersionSnafu, UnsupportedEndpointSnafu, UnsupportedQueryParamSnafu,
 };
@@ -116,6 +117,9 @@ struct ClusterNode {
     status: Option<String>,
 }
 
+/// Longer than every version text of a real server, in bytes.
+const MAX_VERSION_LEN: usize = 100;
+
 impl NifiClient {
     /// The version of the NiFi server.
     ///
@@ -167,8 +171,11 @@ impl NifiClient {
     async fn read_server_version(&self) -> Result<Version, NifiError> {
         let response: AboutResponse = self.get("/flow/about", &[]).await?;
         let text = response.about.version;
-        let Some(version) = parse_version(&text) else {
-            return InvalidServerVersionSnafu { version: text }.fail();
+        // The text ends up in logs, so a broken server must not fill them.
+        let parsed = (text.len() <= MAX_VERSION_LEN).then(|| parse_version(&text));
+        let Some(version) = parsed.flatten() else {
+            let version = truncate_for_log(&text).escape_debug().to_string();
+            return InvalidServerVersionSnafu { version }.fail();
         };
         let is_first = self
             .server_version_cache()

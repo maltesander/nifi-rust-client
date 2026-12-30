@@ -86,7 +86,7 @@ pub enum NifiError {
     /// The server reported a version that could not be read.
     #[snafu(display("Cannot read the NiFi version '{version}'"))]
     InvalidServerVersion {
-        /// What the server reported.
+        /// What the server reported, shortened and with control characters escaped.
         version: String,
     },
 

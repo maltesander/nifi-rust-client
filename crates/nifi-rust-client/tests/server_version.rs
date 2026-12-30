@@ -72,6 +72,24 @@ async fn rejects_text_that_is_not_a_version() {
     }
 }
 
+/// The text comes from the server and ends up in logs.
+#[tokio::test]
+async fn version_text_is_limited_and_has_no_control_characters() {
+    let long = "a".repeat(100_000);
+    for reported in [
+        format!("9.9.9-{long}"),
+        format!("x\u{1b}[2J\nforged {long}"),
+    ] {
+        let server = MockServer::start().await;
+        mount(&server, "/flow/about", about(&reported)).await;
+        let error = common::client(&server).server_version().await.unwrap_err();
+        assert!(matches!(error, NifiError::InvalidServerVersion { .. }));
+        let message = error.to_string();
+        assert!(message.len() < 400, "{} bytes", message.len());
+        assert!(!message.contains(char::is_control), "{message:?}");
+    }
+}
+
 #[tokio::test]
 async fn failure_is_not_cached() {
     let server = MockServer::start().await;

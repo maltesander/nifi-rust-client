@@ -24,13 +24,23 @@
 //! # Keeping a token
 //!
 //! A program that runs often, such as a command-line tool, can save the token
-//! instead of logging in each time. Protect the file, because the token is as good
-//! as a password until it expires.
+//! instead of logging in each time. Only the user may read the file, because the
+//! token is as good as a password until it expires. On Unix:
 //!
 //! ```no_run
+//! # #[cfg(unix)]
 //! # async fn example(client: nifi_rust_client::NifiClient) -> std::io::Result<()> {
+//! use std::io::Write;
+//! use std::os::unix::fs::OpenOptionsExt;
+//!
 //! if let Some(token) = client.token().await {
-//!     std::fs::write("nifi-token", token.as_bytes())?;
+//!     let mut file = std::fs::OpenOptions::new()
+//!         .write(true)
+//!         .create(true)
+//!         .truncate(true)
+//!         .mode(0o600) // only applies when the file is created
+//!         .open("nifi-token")?;
+//!     file.write_all(token.as_bytes())?;
 //! }
 //!
 //! // In the next run
@@ -66,6 +76,10 @@ pub trait AuthProvider: Send + Sync + fmt::Debug {
     ///
     /// Implementations should obtain a JWT token and store it on the client
     /// (e.g. by calling [`NifiClient::login`] or [`NifiClient::set_token`]).
+    ///
+    /// Do not call anything else on `client` here. The request that needs the new
+    /// token waits for this method, and so do its other requests, so it could wait
+    /// for itself forever. Use a second client for other requests.
     async fn authenticate(&self, client: &NifiClient) -> Result<(), NifiError>;
 }
 
