@@ -96,7 +96,7 @@ pub fn generate_resource_accessors_content(all_specs: &[(String, ApiSpec)]) -> S
     // Legend
     rows.push(String::new());
     rows.push(
-        "> Numbers indicate the endpoint count available for each accessor in that NiFi version. \u{2014} means the accessor is not available in that version.".to_string(),
+        "> Each number is how many endpoints the accessor has in that NiFi version. A dash means the version does not have it.".to_string(),
     );
 
     rows.join("\n")

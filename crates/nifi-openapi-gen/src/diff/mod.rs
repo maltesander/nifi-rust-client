@@ -501,7 +501,7 @@ mod tests {
         );
         let diff = compute_diff(&from, &to, "2.7.2", "2.8.0");
         let summary = diff.summary();
-        assert!(summary.contains("-1 enum values"), "got: {summary}");
+        assert!(summary.contains("-1 enum value"), "got: {summary}");
     }
 
     #[test]
@@ -765,8 +765,8 @@ mod tests {
         );
         let diff = compute_diff(&from, &to, "2.7.2", "2.8.0");
         let summary = diff.summary();
-        assert!(summary.contains("+1 endpoints"), "got: {summary}");
-        assert!(summary.contains("+1 fields"), "got: {summary}");
+        assert!(summary.contains("+1 endpoint"), "got: {summary}");
+        assert!(summary.contains("+1 field"), "got: {summary}");
     }
 
     #[test]
@@ -831,7 +831,7 @@ mod tests {
         );
         let diff = compute_diff(&from, &to, "2.7.2", "2.8.0");
         let summary = diff.summary();
-        assert!(summary.contains("-1 endpoints"), "got: {summary}");
+        assert!(summary.contains("-1 endpoint"), "got: {summary}");
     }
 
     #[test]

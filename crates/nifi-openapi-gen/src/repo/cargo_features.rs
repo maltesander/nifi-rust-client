@@ -3,7 +3,7 @@ use crate::plan::FileEdit;
 use crate::util::version_to_feature;
 
 /// Patch the client crate's `Cargo.toml` `[features]` section to include all version features,
-/// a `default` pointing to the latest, and a `dynamic` that depends on all versions.
+/// a `default` pointing to the latest, and an empty `dynamic`.
 pub fn patch_client_cargo_features(toml_str: &str, versions: &[&str]) -> String {
     let mut doc = toml_str
         .parse::<toml_edit::DocumentMut>()
@@ -29,9 +29,9 @@ pub fn patch_client_cargo_features(toml_str: &str, versions: &[&str]) -> String 
         features.insert("default", toml_edit::value(arr));
     }
 
-    // dynamic feature — orthogonal to per-version features. Empty
-    // list by design: dynamic canonicalizes specs from disk
-    // regardless of which version features are enabled.
+    // The `dynamic` feature is independent of the version features. Its list
+    // is empty on purpose: dynamic mode always reads every spec from disk,
+    // whichever version features are enabled.
     features.insert("dynamic", toml_edit::value(toml_edit::Array::new()));
 
     features.sort_values();
@@ -67,7 +67,7 @@ pub fn patch_tests_cargo_features(toml_str: &str, versions: &[&str]) -> String {
         features.insert("default", toml_edit::value(arr));
     }
 
-    // dynamic feature — forwards to client crate
+    // The `dynamic` feature forwards to the client crate.
     let mut dynamic_arr = toml_edit::Array::new();
     dynamic_arr.push("nifi-rust-client/dynamic");
     features.insert("dynamic", toml_edit::value(dynamic_arr));
@@ -161,7 +161,7 @@ mod tests {
     fn test_patch_client_cargo_features_includes_dynamic() {
         let toml = "[package]\nname = \"nifi-rust-client\"\n";
         let result = patch_client_cargo_features(toml, &["2.7.2", "2.8.0"]);
-        // dynamic is orthogonal to per-version features — always emitted as empty
+        // dynamic is independent of the version features, so it is always empty
         assert!(result.contains("dynamic = []"));
     }
 
@@ -171,7 +171,7 @@ mod tests {
         let result = patch_client_cargo_features(toml, &["2.7.2", "2.8.0", "2.9.0"]);
         assert!(result.contains("default = [\"nifi-2-9-0\"]"));
         assert!(result.contains("nifi-2-9-0 = []"));
-        // dynamic is now empty — orthogonal to per-version features
+        // dynamic is always empty, even if the old file listed versions
         assert!(result.contains("dynamic = []"));
     }
 
