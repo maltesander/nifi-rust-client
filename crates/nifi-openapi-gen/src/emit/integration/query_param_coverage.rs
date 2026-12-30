@@ -1,19 +1,14 @@
 use std::collections::HashSet;
 
-use super::common::{
-    build_accessor, capitalize_first, default_path_param_value, default_required_query_param_value,
-    find_endpoint,
-};
+use super::common::{call_args, older_versions_cfg};
 use crate::diff::VersionDiff;
-use crate::parser::{ApiSpec, Endpoint, HttpMethod, QueryParamType};
-use crate::util::{version_to_feature, wire_to_pascal};
+use crate::parser::{ApiSpec, QueryParamType};
+use crate::util::{capitalize_first, version_to_feature, wire_to_pascal};
 
 /// Generates integration tests verifying added query params are passed on
 /// supporting versions and rejected (`UnsupportedQueryParam`) on older
-/// versions. The canonical superset runtime enforces the "silent-when-None
-/// / error-when-set" contract: passing `Some(value)` on a version that
-/// does not have the param returns `NifiError::UnsupportedQueryParam`
-/// immediately, without hitting the server.
+/// versions. Passing `Some(value)` on a version without the param returns that
+/// error before any request is sent.
 ///
 /// Returns `(generated_code, tested_keys)` where tested_keys contains
 /// `"{METHOD} {path} {param_name}"` strings for each query param that got tests.
@@ -28,30 +23,10 @@ pub fn emit_query_param_coverage_tests(
     let mut tests: Vec<String> = Vec::new();
     let mut tested: HashSet<String> = HashSet::new();
 
-    // Collect all version features for cumulative gating.
-    let all_features: Vec<String> = all_specs
-        .iter()
-        .map(|(v, _)| version_to_feature(v))
-        .collect();
-
     for diff in diffs {
         let to_feature = version_to_feature(&diff.to);
 
-        // Features for versions that have the new param (to + later).
-        let supporting_features: Vec<&str> = all_features
-            .iter()
-            .skip_while(|f| f.as_str() != to_feature)
-            .map(|f| f.as_str())
-            .collect();
-        let negative_cfg = if supporting_features.len() == 1 {
-            format!("not(feature = \"{}\")", supporting_features[0])
-        } else {
-            let any_list: Vec<String> = supporting_features
-                .iter()
-                .map(|f| format!("feature = \"{f}\""))
-                .collect();
-            format!("not(any({}))", any_list.join(", "))
-        };
+        let negative_cfg = older_versions_cfg(all_specs, &diff.to);
 
         // Find the "to" spec so we can look up endpoint metadata.
         let to_spec = match all_specs.iter().find(|(v, _)| v == &diff.to) {
@@ -65,7 +40,7 @@ pub fn emit_query_param_coverage_tests(
             }
 
             // Look up the endpoint in the "to" spec.
-            let ep_info = find_endpoint(to_spec, &ep_change.method, &ep_change.path);
+            let ep_info = to_spec.find_endpoint(&ep_change.method, &ep_change.path);
             let (endpoint, tag_group) = match ep_info {
                 Some(info) => info,
                 None => continue,
@@ -83,7 +58,7 @@ pub fn emit_query_param_coverage_tests(
                     None => continue,
                 };
 
-                let accessor = build_accessor(&tag_group.accessor_fn);
+                let accessor = format!("{}()", tag_group.accessor_fn);
                 let base_name = format!(
                     "param_{tag}_{fn_name}_{rust_name}",
                     tag = tag_group.accessor_fn,
@@ -94,7 +69,7 @@ pub fn emit_query_param_coverage_tests(
                 // Build the argument expression for the target param.
                 let (param_arg, extra_use) = param_sample_arg(qp);
 
-                let call_args = build_call_args(endpoint, &qp.rust_name, &param_arg);
+                let call_args = call_args(endpoint, Some((&qp.rust_name, &param_arg)));
 
                 // Extra use statement line (if any).
                 let use_type_line = extra_use
@@ -102,7 +77,7 @@ pub fn emit_query_param_coverage_tests(
                     .map(|s| format!("    {s}\n"))
                     .unwrap_or_default();
 
-                // Positive test — param accepted on the version that added it.
+                // Positive test: param accepted on the version that added it.
                 let accepted_test = format!(
                     r#"#[cfg(feature = "{to_feature}")]
 #[tokio::test]
@@ -122,9 +97,7 @@ async fn {base_name}_accepted() {{
                     param_name = param_name,
                 );
 
-                // Negative test — setting the param on an unsupporting
-                // version returns NifiError::UnsupportedQueryParam per
-                // design §7.3 ("silent-when-None / error-when-set").
+                // Negative test: the client rejects the param on older versions.
                 let errors_test = format!(
                     r#"#[cfg({negative_cfg})]
 #[tokio::test]
@@ -150,78 +123,19 @@ async fn {base_name}_errors_on_older() {{
 
                 tests.push(accepted_test);
                 tests.push(errors_test);
-                tested.insert(query_param_key(
-                    &ep_change.method,
-                    &ep_change.path,
-                    param_name,
+                tested.insert(format!(
+                    "{} {} {param_name}",
+                    ep_change.method.as_str(),
+                    ep_change.path
                 ));
             }
         }
     }
 
-    if tests.is_empty() {
-        return (String::new(), tested);
-    }
-
-    let mut out = String::new();
-    out.push_str("// @generated — do not edit; run `cargo run -p nifi-openapi-gen`\n\n");
-    out.push_str("#![cfg(feature = \"dynamic\")]\n\n");
-    out.push_str("mod helpers;\n\n");
-    for test in tests {
-        out.push_str(&test);
-        out.push_str("\n\n");
-    }
-    (out, tested)
-}
-
-/// Build a key matching the format used by integration_coverage.rs for query params.
-fn query_param_key(method: &HttpMethod, path: &str, param: &str) -> String {
-    let m = match method {
-        HttpMethod::Get => "GET",
-        HttpMethod::Post => "POST",
-        HttpMethod::Put => "PUT",
-        HttpMethod::Delete => "DELETE",
-    };
-    format!("{m} {path} {param}")
+    (tests.join("\n\n"), tested)
 }
 
 // ─── Private helpers ──────────────────────────────────────────────────────────
-
-/// Build the argument list for the function call.
-/// `target_param_rust_name` is the `rust_name` of the param being tested;
-/// `target_param_arg` is the argument expression to use for it.
-/// All other params get defaults.
-fn build_call_args(
-    endpoint: &Endpoint,
-    target_param_rust_name: &str,
-    target_param_arg: &str,
-) -> String {
-    let mut args: Vec<String> = Vec::new();
-
-    // Path params — all passed in declaration order.
-    for pp in &endpoint.path_params {
-        let val = default_path_param_value(&pp.name);
-        args.push(format!("\"{val}\""));
-    }
-
-    // Add request body (if any) — borrowed.
-    if endpoint.request_type.is_some() {
-        args.push("&Default::default()".to_string());
-    }
-
-    // Add query params.
-    for qp in &endpoint.query_params {
-        if qp.rust_name == target_param_rust_name {
-            args.push(target_param_arg.to_string());
-        } else if qp.required {
-            args.push(default_required_query_param_value(&qp.ty));
-        } else {
-            args.push("None".to_string());
-        }
-    }
-
-    args.join(",\n        ")
-}
 
 /// Collect the set of tested query param keys without generating code.
 pub fn collect_query_param_metadata(
@@ -233,9 +147,8 @@ pub fn collect_query_param_metadata(
 }
 
 /// Build the `Some(...)` sample argument (and optional `use` statement) for a
-/// query param in the generated coverage test. Explicit arms per
-/// `QueryParamType` — no catch-all — so a future variant fails to compile here
-/// instead of emitting a wrong-typed sample (e.g. a `&str` for a `bool` param).
+/// query param in the generated coverage test. No catch-all, so
+/// that a new `QueryParamType` variant fails to compile here.
 fn param_sample_arg(qp: &crate::parser::QueryParam) -> (String, Option<String>) {
     match &qp.ty {
         QueryParamType::Enum(variants) => {

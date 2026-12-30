@@ -41,6 +41,8 @@ pub mod plan;
 #[doc(hidden)]
 pub mod repo;
 #[doc(hidden)]
+pub mod spec_set;
+#[doc(hidden)]
 pub mod util;
 
 // ── Backward-compatible flat re-exports ──
@@ -55,14 +57,13 @@ pub use emit::dynamic::{EndpointIndex, emit_dynamic};
 pub use emit::{
     collect_endpoint_metadata, collect_enum_metadata, collect_query_param_metadata, emit_api,
     emit_api_with_prefix, emit_cli, emit_endpoint_availability_tests, emit_enum_coverage_tests,
-    emit_field_presence_tests, emit_query_param_coverage_tests, emit_tests, emit_types,
-    tested_type_names,
+    emit_field_presence_tests, emit_query_param_coverage_tests, emit_types, tested_type_names,
 };
 
 #[doc(hidden)]
 pub use diff::{
     EndpointChanges, EndpointDiff, EndpointSummary, FieldChange, ParamChange, TypeChanges,
-    TypesDiff, VersionDiff, compute_diff,
+    TypesDiff, VersionDiff, compute_diff, diff_consecutive,
 };
 
 #[doc(hidden)]

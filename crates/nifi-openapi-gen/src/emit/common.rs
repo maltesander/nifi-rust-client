@@ -1,86 +1,31 @@
 use crate::content_type::ResponseBodyKind;
-use crate::parser::{Endpoint, FieldType, RequestBodyKind};
-use crate::util::pascal_case;
+use crate::parser::{Endpoint, FieldType};
+use crate::util::wire_to_pascal;
 
-/// Rust return type for an endpoint, based on its `response_kind`.
+/// Rust type that a generated method returns on success.
 ///
-/// The `types_prefix` controls where referenced JSON types live:
-///
-/// - For per-version inherent impls, pass `"crate"` so references resolve to
-///   `crate::types::{Name}`.
-/// - For per-version emit that references types under a different crate
-///   path (e.g. `crate::v2_8_0`), pass that prefix so references expand to
-///   `crate::v2_8_0::types::{Name}`.
-/// - For dynamic emit that already lives in a module whose `use super::types;`
-///   brings the local types into scope, pass `""` so references expand to
-///   `types::{Name}`.
-///
-/// Non-JSON responses map to primitive Rust types with no prefix:
-/// `Text`/`Xml` → `String`, `OctetStream`/`Wildcard` → `Vec<u8>`, `Empty` → `()`.
-pub(crate) fn response_return_type(ep: &Endpoint, types_prefix: &str) -> String {
-    // Helper: build the prefix for a JSON type reference. We keep the legacy
-    // behavior (response_inner/response_type) so Entity-unwrapping downstream
-    // continues to work unchanged.
-    let json_ref = |name: &str| -> String {
-        if types_prefix.is_empty() {
-            format!("types::{name}")
-        } else {
-            format!("{types_prefix}::types::{name}")
-        }
-    };
+/// `types_path` is the module of the DTOs, for example `crate::types`. `stream`
+/// selects the streaming variant, which only exists for binary responses. JSON
+/// with an inline schema has no named type and becomes `serde_json::Value`.
+pub(crate) fn response_return_type(ep: &Endpoint, types_path: &str, stream: bool) -> String {
     match &ep.response_kind {
         ResponseBodyKind::Json { .. } => {
-            if let Some(inner) = &ep.response_inner {
-                json_ref(inner)
-            } else if let Some(ty) = &ep.response_type {
-                json_ref(ty)
-            } else {
-                "serde_json::Value".into()
+            match ep.response_inner.as_ref().or(ep.response_type.as_ref()) {
+                Some(name) => format!("{types_path}::{name}"),
+                None => "serde_json::Value".into(),
             }
         }
         ResponseBodyKind::Text | ResponseBodyKind::Xml => "String".into(),
+        ResponseBodyKind::OctetStream | ResponseBodyKind::Wildcard if stream => {
+            "crate::BytesStream".into()
+        }
         ResponseBodyKind::OctetStream | ResponseBodyKind::Wildcard => "Vec<u8>".into(),
         ResponseBodyKind::Empty => "()".into(),
     }
 }
 
-/// Streaming-variant return type. Only valid for endpoints where
-/// `response_kind` is `OctetStream` or `Wildcard`.
-pub(crate) fn response_stream_return_type(types_prefix: &str) -> String {
-    if types_prefix.is_empty() {
-        "crate::BytesStream".into()
-    } else {
-        format!("{types_prefix}::BytesStream")
-    }
-}
-
-/// Body parameter signature fragment for non-JSON request bodies.
-///
-/// Returns the static `, name: type` fragment (including the leading `, `) that
-/// gets appended to a generated function signature, or an empty string for body
-/// kinds that don't contribute fixed parameters:
-///
-/// - `OctetStream` → `", filename: Option<&str>, data: Vec<u8>"`
-/// - `Multipart`   → `", filename: &str, data: Vec<u8>"`
-/// - `Json`        → `""` (the JSON type name is per-endpoint; callers build
-///   the `", body: &...::types::{req_type}"` fragment themselves)
-/// - `Wildcard | FormEncoded | None` → `""`
-pub(crate) fn body_kind_signature(body_kind: Option<&RequestBodyKind>) -> &'static str {
-    match body_kind {
-        // OctetStream: only the raw bytes; any Filename header is emitted via
-        // header_params (B.7) and no longer appears here.
-        Some(RequestBodyKind::OctetStream) => ", data: Vec<u8>",
-        Some(RequestBodyKind::Multipart) => ", filename: &str, data: Vec<u8>",
-        Some(RequestBodyKind::Json)
-        | Some(RequestBodyKind::Wildcard)
-        | Some(RequestBodyKind::FormEncoded)
-        | None => "",
-    }
-}
-
 /// Descend through `Opt`/`List`/`Map` wrappers to find an inline string enum.
-/// Returns the cloned variant list if found, `None` otherwise. Used by both
-/// the static (per-version) and dynamic (canonical-superset) emitters.
+/// Returns the cloned variant list if found, `None` otherwise.
 pub(crate) fn extract_inline_enum_variants(ty: &FieldType) -> Option<Vec<String>> {
     match ty {
         FieldType::Enum(v) => Some(v.clone()),
@@ -92,6 +37,7 @@ pub(crate) fn extract_inline_enum_variants(ty: &FieldType) -> Option<Vec<String>
 }
 
 /// Controls how `FieldType::Enum` is mapped to a Rust type name.
+#[derive(Clone, Copy)]
 pub(crate) enum InlineEnumMode<'a> {
     /// Static mode: generate an inline enum type named `{struct_name}{PascalCase(field_name)}`.
     Extract {
@@ -113,29 +59,18 @@ pub(crate) fn field_type_to_rust(
 ) -> String {
     match ty {
         FieldType::Str => "String".into(),
-        // The wrapper accepts either a JSON string or a JSON number on the
-        // wire (NiFi 2.9.0 emits `timestamp` as Unix ms despite the spec
-        // saying `string + format: date-time`). The path resolves inside the
-        // generated module tree because the per-version `types/*.rs` and the
-        // dynamic `dynamic/types/*.rs` are both included into the
-        // `nifi-rust-client` crate via `include!()` / generated `pub mod`
-        // declarations from `lib.rs`.
+        // NiFi 2.9.0 and later send date-times as numbers although the spec says
+        // string. This wrapper accepts both.
         FieldType::DateTimeStr => "crate::compat::FlexibleString".into(),
         FieldType::Bool => "bool".into(),
         FieldType::I32 => "i32".into(),
         FieldType::I64 => "i64".into(),
         FieldType::F64 => "f64".into(),
         FieldType::Opt(inner) => {
-            format!(
-                "Option<{}>",
-                field_type_to_rust(inner, struct_name, reborrow_mode(&mode))
-            )
+            format!("Option<{}>", field_type_to_rust(inner, struct_name, mode))
         }
         FieldType::List(inner) => {
-            format!(
-                "Vec<{}>",
-                field_type_to_rust(inner, struct_name, reborrow_mode(&mode))
-            )
+            format!("Vec<{}>", field_type_to_rust(inner, struct_name, mode))
         }
         FieldType::Ref(name) => {
             if name == struct_name {
@@ -144,32 +79,19 @@ pub(crate) fn field_type_to_rust(
                 name.clone()
             }
         }
-        FieldType::Enum(_) => match &mode {
+        FieldType::Enum(_) => match mode {
             InlineEnumMode::Extract {
                 struct_name,
                 field_name,
             } => {
-                format!("{}{}", struct_name, pascal_case(field_name))
+                format!("{}{}", struct_name, wire_to_pascal(field_name))
             }
             InlineEnumMode::AsString => "String".into(),
         },
         FieldType::Map(value_ty) => format!(
             "std::collections::HashMap<String, {}>",
-            field_type_to_rust(value_ty, struct_name, reborrow_mode(&mode))
+            field_type_to_rust(value_ty, struct_name, mode)
         ),
-    }
-}
-
-fn reborrow_mode<'a>(mode: &'a InlineEnumMode<'a>) -> InlineEnumMode<'a> {
-    match mode {
-        InlineEnumMode::Extract {
-            struct_name,
-            field_name,
-        } => InlineEnumMode::Extract {
-            struct_name,
-            field_name,
-        },
-        InlineEnumMode::AsString => InlineEnumMode::AsString,
     }
 }
 
@@ -308,36 +230,6 @@ mod tests {
         let mut out = String::new();
         emit_doc_comment(&mut out, "Before\n\nAfter", "");
         assert_eq!(out, "/// Before\n///\n/// After\n");
-    }
-
-    #[test]
-    fn body_kind_signature_octet_stream() {
-        // filename is now emitted via header_params (B.7); OctetStream only contributes data.
-        assert_eq!(
-            body_kind_signature(Some(&RequestBodyKind::OctetStream)),
-            ", data: Vec<u8>"
-        );
-    }
-
-    #[test]
-    fn body_kind_signature_multipart() {
-        assert_eq!(
-            body_kind_signature(Some(&RequestBodyKind::Multipart)),
-            ", filename: &str, data: Vec<u8>"
-        );
-    }
-
-    #[test]
-    fn body_kind_signature_json_is_empty() {
-        // JSON body type names are per-endpoint and built by callers.
-        assert_eq!(body_kind_signature(Some(&RequestBodyKind::Json)), "");
-    }
-
-    #[test]
-    fn body_kind_signature_no_contribution() {
-        assert_eq!(body_kind_signature(None), "");
-        assert_eq!(body_kind_signature(Some(&RequestBodyKind::Wildcard)), "");
-        assert_eq!(body_kind_signature(Some(&RequestBodyKind::FormEncoded)), "");
     }
 
     #[test]

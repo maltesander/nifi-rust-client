@@ -4,12 +4,16 @@
 //! assumption on supported NiFi specs. When a new spec removes or
 //! semantically changes something that a previous spec declared, the
 //! detector emits a `NonAdditiveChange` variant. The caller panics
-//! unless the change is accepted by `NON_ADDITIVE_OVERRIDES`.
+//! unless [`NonAdditiveOverrides::approved`] accepts the change.
+//!
+//! [`NonAdditiveOverrides::approved`]: crate::non_additive_overrides::NonAdditiveOverrides::approved
 
 use std::collections::BTreeSet;
 
-use crate::canonical::{CanonicalSpec, EndpointKey};
-use crate::parser::{ApiSpec, Field, FieldType, HttpMethod, TypeDef, TypeKind};
+use crate::canonical::CanonicalSpec;
+use crate::emit::common::response_return_type;
+use crate::non_additive_overrides::NonAdditiveOverride;
+use crate::parser::{ApiSpec, Endpoint, Field, FieldType, HttpMethod, TypeDef, TypeKind};
 
 /// Returns `true` if the `spec` field type is a compatible evolution
 /// of the `canonical` field type. Compatible means:
@@ -61,6 +65,47 @@ pub enum NonAdditiveChange {
         previous_versions: Vec<String>,
         missing_in: String,
     },
+    /// A type switched between DTO, envelope and string enum, or an envelope
+    /// now wraps something else.
+    TypeKindChanged {
+        type_name: String,
+        from: String,
+        to: String,
+        previous_versions: Vec<String>,
+        changed_in: String,
+    },
+    /// Methods are grouped by tag, so this moves the generated method.
+    EndpointTagChanged {
+        method: HttpMethod,
+        path: String,
+        from: String,
+        to: String,
+        previous_versions: Vec<String>,
+        changed_in: String,
+    },
+    QueryParamRemoved {
+        method: HttpMethod,
+        path: String,
+        param: String,
+        previous_versions: Vec<String>,
+        missing_in: String,
+    },
+    RequestTypeChanged {
+        method: HttpMethod,
+        path: String,
+        from: String,
+        to: String,
+        previous_versions: Vec<String>,
+        changed_in: String,
+    },
+    ResponseTypeChanged {
+        method: HttpMethod,
+        path: String,
+        from: String,
+        to: String,
+        previous_versions: Vec<String>,
+        changed_in: String,
+    },
 }
 
 /// Run all rules over the (canonical, new-spec) pair.
@@ -71,8 +116,9 @@ pub enum NonAdditiveChange {
 /// for consulting the override table and panicking on residual changes.
 pub fn check(canonical: &CanonicalSpec, version: &str, spec: &ApiSpec) -> Vec<NonAdditiveChange> {
     let mut out = Vec::new();
-    check_endpoint_removed(canonical, version, spec, &mut out);
+    check_endpoints(canonical, version, spec, &mut out);
     check_type_removed(canonical, version, spec, &mut out);
+    check_type_kind_changed(canonical, version, spec, &mut out);
     check_field_removed_or_retyped(canonical, version, spec, &mut out);
     check_enum_variant_removed(canonical, version, spec, &mut out);
     out
@@ -178,93 +224,334 @@ fn check_enum_variant_removed(
     }
 }
 
+/// Readable form of a type kind. Two kinds are compatible if these are equal,
+/// so string enums leave out their variants, which have a rule of their own.
+fn describe_kind(kind: &TypeKind) -> String {
+    match kind {
+        TypeKind::Dto => "DTO".to_string(),
+        TypeKind::Entity { field, inner } => format!("envelope {{ {field}: {inner} }}"),
+        TypeKind::StringEnum(_) => "string enum".to_string(),
+    }
+}
+
+fn check_type_kind_changed(
+    canonical: &CanonicalSpec,
+    version: &str,
+    spec: &ApiSpec,
+    out: &mut Vec<NonAdditiveChange>,
+) {
+    for spec_type in &spec.all_types {
+        let Some(canonical_type) = canonical.types.get(&spec_type.name) else {
+            continue;
+        };
+        let from = describe_kind(&canonical_type.kind);
+        let to = describe_kind(&spec_type.kind);
+        if from != to {
+            out.push(NonAdditiveChange::TypeKindChanged {
+                type_name: spec_type.name.clone(),
+                from,
+                to,
+                previous_versions: canonical_type.versions.to_vec(),
+                changed_in: version.to_string(),
+            });
+        }
+    }
+}
+
+/// Readable form of the request body that a generated method takes.
+fn describe_request(ep: &Endpoint) -> String {
+    match (&ep.body_kind, &ep.request_type) {
+        (None, _) => "no body".to_string(),
+        (Some(kind), None) => format!("{kind:?}"),
+        (Some(kind), Some(ty)) => format!("{kind:?} {ty}"),
+    }
+}
+
+/// Compare every known endpoint with the same endpoint in `spec`.
+fn check_endpoints(
+    canonical: &CanonicalSpec,
+    version: &str,
+    spec: &ApiSpec,
+    out: &mut Vec<NonAdditiveChange>,
+) {
+    for (key, canonical_ep) in &canonical.endpoints {
+        let method = &key.method;
+        let path = &key.path;
+        let previous_versions = canonical_ep.versions.to_vec();
+
+        let Some((new, new_tag)) = spec.find_endpoint(method, path) else {
+            out.push(NonAdditiveChange::EndpointRemoved {
+                method: method.clone(),
+                path: path.clone(),
+                previous_versions,
+                missing_in: version.to_string(),
+            });
+            continue;
+        };
+
+        if canonical_ep.tag != new_tag.tag {
+            out.push(NonAdditiveChange::EndpointTagChanged {
+                method: method.clone(),
+                path: path.clone(),
+                from: canonical_ep.tag.clone(),
+                to: new_tag.tag.clone(),
+                previous_versions: previous_versions.clone(),
+                changed_in: version.to_string(),
+            });
+        }
+
+        let previous: Vec<(&str, &Endpoint)> = canonical
+            .specs_oldest_first()
+            .into_iter()
+            .filter_map(|(v, s)| s.find_endpoint(method, path).map(|(ep, _)| (v, ep)))
+            .collect();
+
+        let known_params: BTreeSet<&str> = previous
+            .iter()
+            .flat_map(|(_, ep)| ep.query_params.iter().map(|qp| qp.name.as_str()))
+            .collect();
+        for param in known_params {
+            if new.query_params.iter().any(|qp| qp.name == param) {
+                continue;
+            }
+            out.push(NonAdditiveChange::QueryParamRemoved {
+                method: method.clone(),
+                path: path.clone(),
+                param: param.to_string(),
+                previous_versions: previous
+                    .iter()
+                    .filter(|(_, ep)| ep.query_params.iter().any(|qp| qp.name == param))
+                    .map(|(v, _)| v.to_string())
+                    .collect(),
+                missing_in: version.to_string(),
+            });
+        }
+
+        let Some((_, latest)) = previous.last() else {
+            continue;
+        };
+        let (from, to) = (describe_request(latest), describe_request(new));
+        if from != to {
+            out.push(NonAdditiveChange::RequestTypeChanged {
+                method: method.clone(),
+                path: path.clone(),
+                from,
+                to,
+                previous_versions: previous_versions.clone(),
+                changed_in: version.to_string(),
+            });
+        }
+        let (from, to) = (
+            response_return_type(latest, "types", false),
+            response_return_type(new, "types", false),
+        );
+        if from != to {
+            out.push(NonAdditiveChange::ResponseTypeChanged {
+                method: method.clone(),
+                path: path.clone(),
+                from,
+                to,
+                previous_versions,
+                changed_in: version.to_string(),
+            });
+        }
+    }
+}
+
 impl NonAdditiveChange {
     pub fn rule_name(&self) -> &'static str {
         match self {
-            NonAdditiveChange::EndpointRemoved { .. } => "EndpointRemoved",
-            NonAdditiveChange::TypeRemoved { .. } => "TypeRemoved",
-            NonAdditiveChange::FieldRemoved { .. } => "FieldRemoved",
-            NonAdditiveChange::FieldTypeChanged { .. } => "FieldTypeChanged",
-            NonAdditiveChange::EnumVariantRemoved { .. } => "EnumVariantRemoved",
+            Self::EndpointRemoved { .. } => "EndpointRemoved",
+            Self::TypeRemoved { .. } => "TypeRemoved",
+            Self::FieldRemoved { .. } => "FieldRemoved",
+            Self::FieldTypeChanged { .. } => "FieldTypeChanged",
+            Self::EnumVariantRemoved { .. } => "EnumVariantRemoved",
+            Self::TypeKindChanged { .. } => "TypeKindChanged",
+            Self::EndpointTagChanged { .. } => "EndpointTagChanged",
+            Self::QueryParamRemoved { .. } => "QueryParamRemoved",
+            Self::RequestTypeChanged { .. } => "RequestTypeChanged",
+            Self::ResponseTypeChanged { .. } => "ResponseTypeChanged",
+        }
+    }
+
+    /// The override entry that accepts exactly this change.
+    pub(crate) fn to_override(&self, reason: &str) -> NonAdditiveOverride {
+        let reason = reason.to_string();
+        match self.clone() {
+            Self::EndpointRemoved { method, path, .. } => NonAdditiveOverride::EndpointRemoved {
+                method,
+                path,
+                reason,
+            },
+            Self::TypeRemoved { type_name, .. } => {
+                NonAdditiveOverride::TypeRemoved { type_name, reason }
+            }
+            Self::FieldRemoved {
+                type_name, field, ..
+            } => NonAdditiveOverride::FieldRemoved {
+                type_name,
+                field,
+                reason,
+            },
+            Self::FieldTypeChanged {
+                type_name, field, ..
+            } => NonAdditiveOverride::FieldTypeChanged {
+                type_name,
+                field,
+                reason,
+            },
+            Self::EnumVariantRemoved {
+                enum_name, variant, ..
+            } => NonAdditiveOverride::EnumVariantRemoved {
+                enum_name,
+                variant,
+                reason,
+            },
+            Self::TypeKindChanged { type_name, .. } => {
+                NonAdditiveOverride::TypeKindChanged { type_name, reason }
+            }
+            Self::EndpointTagChanged { method, path, .. } => {
+                NonAdditiveOverride::EndpointTagChanged {
+                    method,
+                    path,
+                    reason,
+                }
+            }
+            Self::QueryParamRemoved {
+                method,
+                path,
+                param,
+                ..
+            } => NonAdditiveOverride::QueryParamRemoved {
+                method,
+                path,
+                param,
+                reason,
+            },
+            Self::RequestTypeChanged { method, path, .. } => {
+                NonAdditiveOverride::RequestTypeChanged {
+                    method,
+                    path,
+                    reason,
+                }
+            }
+            Self::ResponseTypeChanged { method, path, .. } => {
+                NonAdditiveOverride::ResponseTypeChanged {
+                    method,
+                    path,
+                    reason,
+                }
+            }
+        }
+    }
+
+    fn location(&self) -> String {
+        match self {
+            Self::EndpointRemoved { method, path, .. }
+            | Self::EndpointTagChanged { method, path, .. }
+            | Self::RequestTypeChanged { method, path, .. }
+            | Self::ResponseTypeChanged { method, path, .. } => {
+                format!("{} {path}", method.as_str())
+            }
+            Self::QueryParamRemoved {
+                method,
+                path,
+                param,
+                ..
+            } => format!("{} {path}?{param}", method.as_str()),
+            Self::TypeRemoved { type_name, .. } | Self::TypeKindChanged { type_name, .. } => {
+                type_name.clone()
+            }
+            Self::FieldRemoved {
+                type_name, field, ..
+            }
+            | Self::FieldTypeChanged {
+                type_name, field, ..
+            } => format!("{type_name}.{field}"),
+            Self::EnumVariantRemoved {
+                enum_name, variant, ..
+            } => format!("{enum_name}::{variant}"),
         }
     }
 
     pub fn panic_message(&self, spec_path: &str) -> String {
         let rule = self.rule_name();
-        let (location, from, to, override_hint) = match self {
-            NonAdditiveChange::EndpointRemoved {
-                method,
-                path,
+        let location = self.location();
+        let (from, to) = match self {
+            Self::EndpointRemoved {
                 previous_versions,
                 missing_in,
-            } => (
-                format!("{} {}", method.as_str(), path),
-                format!("present in {}", previous_versions.join(", ")),
-                format!("absent in {} ({})", missing_in, spec_path),
-                format!(
-                    "EndpointRemoved {{\n               method: \"{}\",\n               path:   \"{}\",\n               reason: \"<why this is safe>\",\n           }}",
-                    method.as_str(),
-                    path,
-                ),
-            ),
-            NonAdditiveChange::TypeRemoved {
-                type_name,
+                ..
+            }
+            | Self::TypeRemoved {
                 previous_versions,
                 missing_in,
-            } => (
-                type_name.clone(),
-                format!("present in {}", previous_versions.join(", ")),
-                format!("absent in {} ({})", missing_in, spec_path),
-                format!(
-                    "TypeRemoved {{\n               type_name: \"{}\",\n               reason:    \"<why this is safe>\",\n           }}",
-                    type_name,
-                ),
-            ),
-            NonAdditiveChange::FieldRemoved {
-                type_name,
-                field,
+                ..
+            }
+            | Self::FieldRemoved {
                 previous_versions,
                 missing_in,
+                ..
+            }
+            | Self::EnumVariantRemoved {
+                previous_versions,
+                missing_in,
+                ..
+            }
+            | Self::QueryParamRemoved {
+                previous_versions,
+                missing_in,
+                ..
             } => (
-                format!("{}.{}", type_name, field),
                 format!("present in {}", previous_versions.join(", ")),
-                format!("absent in {} ({})", missing_in, spec_path),
-                format!(
-                    "FieldRemoved {{\n               type_name: \"{}\",\n               field:     \"{}\",\n               reason:    \"<why this is safe>\",\n           }}",
-                    type_name, field,
-                ),
+                format!("absent in {missing_in} ({spec_path})"),
             ),
-            NonAdditiveChange::FieldTypeChanged {
-                type_name,
-                field,
+            Self::FieldTypeChanged {
                 from,
                 to,
                 previous_versions,
                 changed_in,
+                ..
             } => (
-                format!("{}.{}", type_name, field),
-                format!("{:?} in {}", from, previous_versions.join(", ")),
-                format!("{:?} in {} ({})", to, changed_in, spec_path),
-                format!(
-                    "FieldTypeChanged {{\n               type_name: \"{}\",\n               field:     \"{}\",\n               reason:    \"<why this is safe>\",\n           }}",
-                    type_name, field,
-                ),
+                format!("{from:?} in {}", previous_versions.join(", ")),
+                format!("{to:?} in {changed_in} ({spec_path})"),
             ),
-            NonAdditiveChange::EnumVariantRemoved {
-                enum_name,
-                variant,
+            Self::TypeKindChanged {
+                from,
+                to,
                 previous_versions,
-                missing_in,
+                changed_in,
+                ..
+            }
+            | Self::EndpointTagChanged {
+                from,
+                to,
+                previous_versions,
+                changed_in,
+                ..
+            }
+            | Self::RequestTypeChanged {
+                from,
+                to,
+                previous_versions,
+                changed_in,
+                ..
+            }
+            | Self::ResponseTypeChanged {
+                from,
+                to,
+                previous_versions,
+                changed_in,
+                ..
             } => (
-                format!("{}::{}", enum_name, variant),
-                format!("present in {}", previous_versions.join(", ")),
-                format!("absent in {} ({})", missing_in, spec_path),
-                format!(
-                    "EnumVariantRemoved {{\n               enum_name: \"{}\",\n               variant:   \"{}\",\n               reason:    \"<why this is safe>\",\n           }}",
-                    enum_name, variant,
-                ),
+                format!("{from} in {}", previous_versions.join(", ")),
+                format!("{to} in {changed_in} ({spec_path})"),
             ),
         };
+        let entry = self
+            .to_override("<why this is safe>")
+            .as_source()
+            .replace('\n', "\n           ");
 
         format!(
             "nifi-openapi-gen: non-additive change detected\n  \
@@ -272,47 +559,15 @@ impl NonAdditiveChange {
              location: {location}\n  \
              from:     {from}\n  \
              to:       {to}\n\n  \
-             The canonical superset codegen assumes NiFi's API evolves monotonically.\n  \
-             This change is not additive and needs a human decision.\n\n  \
+             Dynamic mode merges all supported versions and assumes that NiFi only ever\n  \
+             adds to its API. This change needs a human decision.\n\n  \
              How to proceed:\n    \
-             1. If this is intentional and the canonical union should keep the old shape,\n       \
-                add an override to crates/nifi-openapi-gen/src/non_additive_overrides.rs:\n           \
-                    {override_hint}\n    \
-             2. If the change is truly breaking and requires per-version dispatch for this\n       \
-                endpoint or type, open an issue before proceeding — the canonical model\n       \
-                cannot represent it."
+             1. If the merged API should keep the old shape, add this entry to\n       \
+                NonAdditiveOverrides::approved in\n       \
+                crates/nifi-openapi-gen/src/non_additive_overrides.rs:\n           \
+                    {entry}\n    \
+             2. If the endpoint or type needs different code per version, open an issue\n       \
+                first. The merged API cannot represent that."
         )
-    }
-}
-
-fn collect_spec_endpoint_keys(spec: &ApiSpec) -> BTreeSet<EndpointKey> {
-    let mut keys = BTreeSet::new();
-    for tag in &spec.tags {
-        for endpoint in &tag.endpoints {
-            keys.insert(EndpointKey {
-                method: endpoint.method.clone(),
-                path: endpoint.path.clone(),
-            });
-        }
-    }
-    keys
-}
-
-fn check_endpoint_removed(
-    canonical: &CanonicalSpec,
-    version: &str,
-    spec: &ApiSpec,
-    out: &mut Vec<NonAdditiveChange>,
-) {
-    let spec_keys = collect_spec_endpoint_keys(spec);
-    for (key, canonical_ep) in &canonical.endpoints {
-        if !spec_keys.contains(key) {
-            out.push(NonAdditiveChange::EndpointRemoved {
-                method: key.method.clone(),
-                path: key.path.clone(),
-                previous_versions: canonical_ep.versions.to_vec(),
-                missing_in: version.to_string(),
-            });
-        }
     }
 }

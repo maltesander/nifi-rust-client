@@ -1,6 +1,6 @@
 //! Emitter for `dynamic/api/*.rs`.
 //!
-//! Generates one canonical struct per tag (e.g. `Flow<'a>`) holding a
+//! Generates one struct per tag (e.g. `Flow<'a>`) holding a
 //! borrow of `DynamicClient`. Endpoint methods start with a
 //! `require_endpoint(...)` availability check, then dispatch via the
 //! shared `NifiClient` HTTP helpers.
@@ -20,8 +20,6 @@ pub fn emit_api(canonical: &CanonicalSpec, index: &EndpointIndex<'_>) -> Vec<(St
         by_tag.entry(ep.tag).or_default().push(ep);
     }
 
-    // Tag metadata (struct_name, module_name, accessor_fn) — pull from the latest
-    // version's TagGroup definition. This survives 4a; 4b moves it onto Canonical.
     let tag_meta = collect_tag_meta(canonical);
 
     let mut files: Vec<(String, String)> = Vec::new();
@@ -72,9 +70,10 @@ struct TagMeta<'a> {
     accessor_fn: &'a str,
 }
 
+/// Names of each tag, taken from the newest version that has it.
 fn collect_tag_meta(canonical: &CanonicalSpec) -> BTreeMap<&str, TagMeta<'_>> {
     let mut out: BTreeMap<&str, TagMeta<'_>> = BTreeMap::new();
-    for spec in canonical.per_version_specs.values() {
+    for (_version, spec) in canonical.specs_oldest_first().into_iter().rev() {
         for tag in &spec.tags {
             out.entry(tag.tag.as_str()).or_insert(TagMeta {
                 struct_name: tag.struct_name.as_str(),
@@ -104,7 +103,6 @@ fn emit_tag_file(meta: &TagMeta<'_>, endpoints: &[&IndexedEndpoint<'_>]) -> Stri
             endpoint_versions: &ep.versions,
             query_param_versions: &ep.query_param_versions,
             endpoint_variant: endpoint_variant_name(&ep.key.method, &ep.key.path),
-            method_lit: ep.key.method.as_str(),
         };
         let mode = EmitMode::Dynamic(ctx);
         method::emit_method(ep.endpoint, &mode, &mut out);
@@ -254,7 +252,7 @@ mod tests {
         let body = &proc_file.1;
         // Flat struct name
         assert!(body.contains("pub struct Processors"));
-        // Both endpoints as flat inherent methods — rustfmt wraps arg lists
+        // Both endpoints as flat inherent methods. rustfmt wraps arg lists
         // across lines, so check method name and `id: &str` separately.
         assert!(body.contains("pub async fn get_processor"));
         assert!(body.contains("pub async fn get_config"));
@@ -267,13 +265,10 @@ mod tests {
         assert!(!body.contains("pub fn config"));
     }
 
-    /// Regression: the dynamic emitter must substitute camelCase path-param
-    /// placeholders. The parser snake_cases `PathParam::name`, so the
-    /// generated `.replace(...)` call must target the *normalized*
-    /// placeholder in the path template — otherwise the URL is sent to NiFi
-    /// with a literal `{componentId}` segment.
+    /// The parser converts param names to snake_case, the path in the spec keeps
+    /// the original placeholder. Both must be matched up.
     #[test]
-    fn emit_dynamic_path_replace_matches_template_placeholder() {
+    fn path_params_are_matched_to_camel_case_and_hyphenated_placeholders() {
         use crate::parser::PathParam;
         let mut spec = flow_about_spec();
         let tag = TagGroup {
@@ -356,22 +351,12 @@ mod tests {
             .unwrap()
             .1;
 
-        // Every .replace("{X}", ...) call must target a placeholder that
-        // actually exists in the path template written on the previous line.
-        for method_body in body.split("pub async fn").skip(1) {
-            let path_line = method_body
-                .lines()
-                .find(|l| l.contains("let path ="))
-                .unwrap_or_else(|| panic!("no path binding: {method_body}"));
-            for rep_line in method_body.lines().filter(|l| l.contains(".replace(\"{")) {
-                let start = rep_line.find("\"{").unwrap() + 1;
-                let end = start + rep_line[start..].find('}').unwrap() + 1;
-                let placeholder = &rep_line[start..end];
-                assert!(
-                    path_line.contains(placeholder),
-                    "generated dynamic body has .replace({placeholder}) but path line does not contain that placeholder.\n path_line: {path_line}\n  rep_line: {rep_line}",
-                );
-            }
+        let body: String = body.split_whitespace().collect();
+        for call in [
+            r#"format!("/provenance-events/latest/{}",crate::url::encode_path_segment(component_id)"#,
+            r#""/flowfile-queues/{}/drop-requests/{}",crate::url::encode_path_segment(id),crate::url::encode_path_segment(drop_request_id)"#,
+        ] {
+            assert!(body.contains(call), "missing {call} in:\n{body}");
         }
     }
 }

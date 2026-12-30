@@ -1,4 +1,4 @@
-//! External unit tests for `MutationPlan` — exercise each `FileEdit` variant
+//! External unit tests for `MutationPlan`. They exercise each `FileEdit` variant
 //! and the `validate` / `apply` / `check` entry points through the public API
 //! surface (complements the inline tests at the bottom of `plan.rs`).
 
@@ -118,7 +118,7 @@ fn validate_detects_duplicate_overwrite_targets() {
 
 #[test]
 fn apply_bails_before_writing_any_files_when_validation_fails() {
-    // A valid edit paired with an invalid one — nothing should be written.
+    // A valid edit paired with an invalid one: nothing should be written.
     let f = tmp_file("original");
     let missing = PathBuf::from("/nonexistent/definitely-not-there.txt");
     let plan = MutationPlan {
@@ -167,7 +167,7 @@ fn create_or_replace_block_then_replace_block_on_same_plan() {
     assert!(after_first.contains("first"));
     assert!(after_first.contains("# Heading"));
 
-    // Second apply via CreateOrReplaceBlock — file exists, template ignored.
+    // Second apply via CreateOrReplaceBlock: file exists, template ignored.
     let plan2 = MutationPlan {
         edits: vec![FileEdit::CreateOrReplaceBlock {
             path: path.clone(),

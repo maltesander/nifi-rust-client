@@ -2,9 +2,8 @@
 //!
 //! Produced by merging every parsed `ApiSpec` in semver order. Each
 //! endpoint, type, field, and enum variant carries a `VersionSet`
-//! indicating which supported versions declare it. This is the
-//! generator-internal source of truth consumed by future code emitters
-//! (not yet wired up in this plan).
+//! indicating which supported versions declare it. The dynamic emitter
+//! generates its code from this view.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -106,16 +105,26 @@ pub struct CanonicalType {
 pub struct CanonicalSpec {
     pub endpoints: BTreeMap<EndpointKey, CanonicalEndpoint>,
     pub types: BTreeMap<String, CanonicalType>,
-    /// Per-version full `ApiSpec` values, stored by cloning each input
-    /// passed to [`canonicalize`]. Consumed by [`project`] to reconstruct
-    /// the exact per-version view needed by the static emitters. Not
-    /// used by the non-additive detector.
+    /// The full spec of each merged version.
     pub per_version_specs: BTreeMap<String, ApiSpec>,
 }
 
 impl CanonicalSpec {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The per-version specs in semver order, oldest first. Iterating
+    /// `per_version_specs` directly gives lexical order, which puts "2.10.0"
+    /// before "2.9.0".
+    pub fn specs_oldest_first(&self) -> Vec<(&str, &ApiSpec)> {
+        let mut versions: Vec<String> = self.per_version_specs.keys().cloned().collect();
+        crate::util::sort_versions_semver(&mut versions);
+        versions
+            .iter()
+            .filter_map(|v| self.per_version_specs.get_key_value(v))
+            .map(|(v, spec)| (v.as_str(), spec))
+            .collect()
     }
 }
 
@@ -242,21 +251,4 @@ where
             .insert(version.clone(), spec.clone());
     }
     canonical
-}
-
-/// Project the canonical spec back to a single-version `ApiSpec`.
-///
-/// Returns a borrow of the `ApiSpec` stored at canonicalize time for the
-/// given version, or `None` if the version was not merged into this
-/// canonical spec. Callers feed the returned reference into the
-/// existing static emitters (`emit_api`, `emit_types`) and get the same
-/// output they'd get from loading the spec directly.
-///
-/// This function is the minimal viable single source of truth: the
-/// canonical spec holds the full per-version `ApiSpec` values verbatim,
-/// and projection is a map lookup. Future refinement may reconstruct
-/// the `ApiSpec` from fine-grained canonical data, but this version is
-/// enough to prove the round-trip is sound.
-pub fn project<'a>(canonical: &'a CanonicalSpec, version: &str) -> Option<&'a ApiSpec> {
-    canonical.per_version_specs.get(version)
 }

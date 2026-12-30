@@ -6,15 +6,13 @@
 //! 1. Applies `(version, operationId)` overrides from
 //!    [`crate::naming_overrides`] to rewrite specific method names.
 //! 2. Panics at build time if any two operations in the same tag would
-//!    generate the same method name (same-tag collision — implemented in
-//!    Task 5).
+//!    generate the same method name (same-tag collision).
 //! 3. Panics at build time if the same `(tag, method, path)` triple
 //!    resolves to different method names in different versions
-//!    (cross-version drift — implemented in Task 6).
+//!    (cross-version drift).
 //!
-//! All three checks are strict — there are no ignore flags. The panics are
-//! actionable and point at the exact override-table entry that would fix
-//! each case.
+//! The checks cannot be turned off. Each panic names the override entry that
+//! would fix it.
 
 use std::collections::HashMap;
 
@@ -65,8 +63,8 @@ type CollisionMember<'a> = (&'a str, &'a str, &'a str);
 
 /// Panic if any two operations in the same tag would generate the same
 /// Rust method name. Each resource struct can only expose one method per
-/// name, so a collision here would be a compile error further downstream
-/// — this check surfaces it with a much better error message.
+/// name, so a collision would not compile. This check reports it with a
+/// better error message.
 pub fn check_collisions(spec: &ApiSpec, version: &str) {
     // Flat list of (tag, fn_name, method, path, raw_op_id) for every
     // endpoint.
@@ -118,10 +116,7 @@ fn collision_message(
     out.push_str(&format!(
         "\nEach resource struct can only expose one `{fn_name}` method. Resolve \
          by adding an entry to crates/nifi-openapi-gen/src/naming_overrides.rs:\n\n\
-         \x20   m.insert(\n\
-         \x20       (\"{version}\", \"<raw_operationId>\"),\n\
-         \x20       \"<explicit_fn_name>\",\n\
-         \x20   );\n\n\
+         \x20   ((\"{version}\", \"<raw_operationId>\"), \"<explicit_fn_name>\"),\n\n\
          Pick a name that describes what the endpoint actually does. The \
          override is keyed by (version, operationId) so older versions keep \
          their existing names.\n"
@@ -137,8 +132,7 @@ type DriftEntry = (String, String, String);
 
 /// Panic if the same `(tag, method, path)` triple resolves to different
 /// `fn_name`s in different versions. Strict across the entire supported
-/// version set — dynamic mode requires one canonical name per endpoint
-/// and does not allow intra-major drift.
+/// version set, because dynamic mode has one method per endpoint.
 pub fn check_drift(all_parsed: &[(String, ApiSpec)]) {
     // Map (tag, method, path) -> Vec<(version, fn_name, raw_op_id)>
     let mut seen: HashMap<DriftKey, Vec<DriftEntry>> = HashMap::new();
@@ -195,7 +189,7 @@ fn drift_message(tag: &str, method: &str, path: &str, versions: &[DriftEntry]) -
     out.push_str(&format!(
         "\nDynamic mode requires one canonical name per endpoint. Either:\n\
          \x20 1. Pin the older name by overriding {latest_version}'s operationId:\n\
-         \x20      m.insert((\"{latest_version}\", \"{latest_op_id}\"), \"<older_fn_name>\");\n\
+         \x20      ((\"{latest_version}\", \"{latest_op_id}\"), \"<older_fn_name>\"),\n\
          \x20 2. Accept the rename: update the golden at \
          specs/{latest_version}/fn_names.txt and note the breaking change \
          in NIFI_API_CHANGES.md. Current new name: {latest_name}.\n"

@@ -1,4 +1,4 @@
-use nifi_openapi_gen::emit::{emit_api, emit_tests};
+use nifi_openapi_gen::emit::emit_api;
 use nifi_openapi_gen::parser::{
     ApiSpec, Endpoint, HttpMethod, PathParam, QueryParam, QueryParamType, RequestBodyKind, TagGroup,
 };
@@ -120,7 +120,10 @@ fn emit_get_with_entity_unwrap() {
     assert!(out.contains("pub async fn get_about_info"), "{out}");
     assert!(out.contains("Result<crate::types::AboutDto"), "{out}");
     assert!(out.contains(".get(\"/flow/about\", &[])"), "{out}");
-    assert!(out.contains("Ok(e.about.unwrap_or_default())"), "{out}");
+    assert!(
+        out.contains("Ok(wrapper.about.unwrap_or_default())"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -132,17 +135,10 @@ fn emit_delete_with_path_param_and_unwrap() {
         out.contains("format!(\"/processors/{id}\"") || out.contains("/processors/{id}"),
         "{out}"
     );
-    assert!(out.contains("Ok(e.component.unwrap_or_default())"), "{out}");
-}
-
-#[test]
-fn emit_test_stub_for_get_endpoint() {
-    let out = emit_tests(&flow_spec());
-    assert!(out.contains("#[tokio::test]"), "{out}");
-    assert!(out.contains("async fn test_get_about_info"), "{out}");
-    assert!(out.contains("MockServer::start()"), "{out}");
-    assert!(out.contains("/nifi-api/flow/about"), "{out}");
-    assert!(out.contains("client.flow().get_about_info()"), "{out}");
+    assert!(
+        out.contains("Ok(wrapper.component.unwrap_or_default())"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -266,7 +262,7 @@ fn services_spec() -> ApiSpec {
 #[test]
 fn emit_flat_struct_no_sub_structs() {
     let out = all_output(&services_spec());
-    // Single flat struct named `Services` — no sub-resource helper structs.
+    // Single flat struct named `Services`, no sub-resource helper structs.
     assert!(out.contains("pub struct Services"), "{out}");
     assert!(
         !out.contains("ServicesConfigApi"),
@@ -286,7 +282,6 @@ fn emit_flat_method_takes_all_path_params() {
     assert!(out.contains("pub async fn get_verification"), "{out}");
     assert!(out.contains("id: &str"), "{out}");
     assert!(out.contains("request_id: &str"), "{out}");
-    // No `self.id` binding — the legacy sub-group injection is gone.
     assert!(
         !out.contains("let id = self.id"),
         "self.id binding should not be emitted: {out}"
@@ -296,28 +291,6 @@ fn emit_flat_method_takes_all_path_params() {
         out.contains("/services/{id}/config/verification-requests/{request_id}")
             || out.contains("format!"),
         "{out}"
-    );
-}
-
-#[test]
-fn emit_test_stub_for_flat_path_param_endpoint() {
-    let out = emit_tests(&services_spec());
-    // Flat API call: client.services().get_verification("test-id", "test-request_id")
-    // prettyplease may wrap the method chain across lines, so check the
-    // pieces separately.
-    assert!(out.contains("client"), "missing client: {out}");
-    assert!(out.contains(".services()"), "missing .services(): {out}");
-    assert!(
-        out.contains(".get_verification"),
-        "missing .get_verification: {out}"
-    );
-    assert!(
-        out.contains("\"test-id\""),
-        "missing test-id placeholder: {out}"
-    );
-    assert!(
-        out.contains("\"test-request_id\""),
-        "missing test-request_id placeholder: {out}"
     );
 }
 
@@ -773,7 +746,7 @@ fn emit_permissions_no_auth() {
 
 #[test]
 fn no_permissions_section_when_security_absent() {
-    // security: None means the spec field was absent — omit section entirely
+    // security: None means the spec field was absent, so the section is omitted
     let spec = ApiSpec {
         all_types: vec![],
         tags: vec![TagGroup {
@@ -908,9 +881,8 @@ fn emits_stream_variant_for_wildcard_with_query() {
     use nifi_openapi_gen::emit::emit_api;
     use nifi_openapi_gen::parser::*;
 
-    // Endpoint with `*/*` response and one query parameter — exercises
-    // the `emit_method_body_static` (with-query) path and its
-    // `get_bytes_stream_with_query` helper selection.
+    // Endpoint with `*/*` response and one query parameter. It must
+    // use the `get_bytes_stream_with_query` helper.
     let ep = Endpoint {
         method: HttpMethod::Get,
         path: "/y/{id}/content".into(),

@@ -3,8 +3,10 @@ use nifi_openapi_gen::content_type::ResponseBodyKind;
 use nifi_openapi_gen::non_additive_detector::{NonAdditiveChange, check};
 use nifi_openapi_gen::non_additive_overrides::{NonAdditiveOverride, NonAdditiveOverrides};
 use nifi_openapi_gen::parser::{
-    ApiSpec, Endpoint, Field, FieldType, HttpMethod, TagGroup, TypeDef, TypeKind, load,
+    ApiSpec, Endpoint, Field, FieldType, HttpMethod, QueryParam, QueryParamType, RequestBodyKind,
+    TagGroup, TypeDef, TypeKind, load,
 };
+use nifi_openapi_gen::util::discover_spec_versions;
 
 #[test]
 fn detector_on_empty_canonical_returns_empty() {
@@ -479,12 +481,11 @@ fn inline_enum_variant_removal_still_reports_field_type_changed() {
 #[test]
 fn real_spec_chain_passes_non_additive_detector() {
     let specs_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs");
-    let versions = ["2.6.0", "2.7.2", "2.8.0", "2.9.0"];
-    let all_parsed: Vec<(String, ApiSpec)> = versions
-        .iter()
+    let all_parsed: Vec<(String, ApiSpec)> = discover_spec_versions(&specs_dir)
+        .into_iter()
         .map(|v| {
-            let p = specs_dir.join(v).join("nifi-api.json");
-            (v.to_string(), load(p.to_str().unwrap()))
+            let p = specs_dir.join(&v).join("nifi-api.json");
+            (v, load(p.to_str().unwrap()))
         })
         .collect();
 
@@ -493,11 +494,11 @@ fn real_spec_chain_passes_non_additive_detector() {
     let canonical = canonicalize_or_panic(
         &all_parsed,
         |v| format!("crates/nifi-openapi-gen/specs/{v}/nifi-api.json"),
-        &NonAdditiveOverrides::empty(),
+        &NonAdditiveOverrides::approved(),
     );
 
-    // Sanity check — at least as many endpoints as the largest single spec.
-    assert!(canonical.endpoints.len() >= 237);
+    // At least as many endpoints as 2.13.0, the largest spec so far.
+    assert!(canonical.endpoints.len() >= 380);
 }
 
 #[test]
@@ -538,9 +539,6 @@ fn canonicalize_or_panic_respects_overrides() {
 
 #[test]
 fn canonicalize_or_panic_populates_per_version_specs() {
-    use nifi_openapi_gen::canonical::{canonicalize_or_panic, project};
-    use nifi_openapi_gen::non_additive_overrides::NonAdditiveOverrides;
-
     let spec_a = make_spec_with_types(vec![make_type(
         "AboutDto",
         vec![make_field("title", FieldType::Str)],
@@ -559,21 +557,112 @@ fn canonicalize_or_panic_populates_per_version_specs() {
         &NonAdditiveOverrides::empty(),
     );
 
-    assert_eq!(canonical.per_version_specs.len(), 2);
-    assert!(project(&canonical, "2.6.0").is_some());
-    assert!(project(&canonical, "2.7.2").is_some());
+    let field_counts: Vec<(&str, usize)> = canonical
+        .specs_oldest_first()
+        .into_iter()
+        .map(|(version, spec)| (version, spec.all_types[0].fields.len()))
+        .collect();
+    assert_eq!(field_counts, [("2.6.0", 1), ("2.7.2", 2)]);
+}
 
-    // Per-version field counts confirm the stored specs are distinct, not shared.
-    assert_eq!(
-        project(&canonical, "2.6.0").unwrap().all_types[0]
-            .fields
-            .len(),
-        1
+fn about_endpoint() -> Endpoint {
+    let mut ep = make_endpoint(HttpMethod::Post, "/flow/about", "getAboutInfo");
+    ep.body_kind = Some(RequestBodyKind::Json);
+    ep.request_type = Some("AboutEntity".to_string());
+    ep.response_kind = ResponseBodyKind::Json {
+        schema_ref: "AboutEntity".to_string(),
+    };
+    ep.response_type = Some("AboutEntity".to_string());
+    ep.query_params = vec![QueryParam {
+        name: "verbose".to_string(),
+        rust_name: "verbose".to_string(),
+        required: false,
+        ty: QueryParamType::Bool,
+        enum_type_name: None,
+        doc: None,
+    }];
+    ep
+}
+
+/// Check one changed endpoint against 2.6.0 and return the only reported change.
+fn single_endpoint_change(edit: impl FnOnce(&mut ApiSpec)) -> NonAdditiveChange {
+    let old = make_spec_with_endpoints(vec![about_endpoint()]);
+    let mut new = old.clone();
+    edit(&mut new);
+    let canonical = canonicalize(&[("2.6.0".to_string(), old)]);
+    let mut changes = check(&canonical, "2.7.2", &new);
+    assert_eq!(changes.len(), 1, "got {changes:?}");
+    changes.remove(0)
+}
+
+#[test]
+fn reports_changes_to_an_endpoint_signature() {
+    let removed = single_endpoint_change(|s| s.tags[0].endpoints[0].query_params.clear());
+    assert_eq!(removed.rule_name(), "QueryParamRemoved");
+
+    let request = single_endpoint_change(|s| {
+        s.tags[0].endpoints[0].request_type = Some("OtherEntity".to_string());
+    });
+    assert_eq!(request.rule_name(), "RequestTypeChanged");
+
+    let response = single_endpoint_change(|s| {
+        s.tags[0].endpoints[0].response_type = Some("OtherEntity".to_string());
+    });
+    assert_eq!(response.rule_name(), "ResponseTypeChanged");
+
+    let moved = single_endpoint_change(|s| s.tags[0].tag = "Controller".to_string());
+    assert_eq!(moved.rule_name(), "EndpointTagChanged");
+}
+
+#[test]
+fn reports_a_dto_that_became_an_envelope() {
+    let old = make_spec_with_types(vec![make_type("AboutEntity", vec![])]);
+    let mut new = old.clone();
+    new.all_types[0].kind = TypeKind::Entity {
+        field: "about".to_string(),
+        inner: "AboutDto".to_string(),
+    };
+    let canonical = canonicalize(&[("2.6.0".to_string(), old)]);
+    let changes = check(&canonical, "2.7.2", &new);
+    assert_eq!(changes.len(), 1, "got {changes:?}");
+    assert_eq!(changes[0].rule_name(), "TypeKindChanged");
+}
+
+#[test]
+fn override_hint_can_be_pasted_into_approved() {
+    let change = single_endpoint_change(|s| s.tags[0].endpoints[0].query_params.clear());
+    let msg = change.panic_message("specs/2.7.2/nifi-api.json");
+    assert!(
+        msg.contains("NonAdditiveOverrides::approved"),
+        "got:\n{msg}"
     );
+
+    let start = msg.find("NonAdditiveOverride::QueryParamRemoved").unwrap();
+    let end = start + msg[start..].find('}').unwrap() + 1;
+    let snippet: String = msg[start..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert_eq!(
-        project(&canonical, "2.7.2").unwrap().all_types[0]
-            .fields
-            .len(),
-        2
+        snippet,
+        "NonAdditiveOverride::QueryParamRemoved { method: HttpMethod::Post, \
+         path: \"/flow/about\".to_string(), param: \"verbose\".to_string(), \
+         reason: \"<why this is safe>\".to_string(), }"
     );
+}
+
+#[test]
+fn an_override_only_matches_its_own_location() {
+    let change = single_endpoint_change(|s| s.tags[0].endpoints[0].query_params.clear());
+    let entry = |param: &str| NonAdditiveOverride::QueryParamRemoved {
+        method: HttpMethod::Post,
+        path: "/flow/about".to_string(),
+        param: param.to_string(),
+        reason: "unused".to_string(),
+    };
+    let mut overrides = NonAdditiveOverrides::empty();
+    overrides.allow(entry("other"));
+    assert!(!overrides.allows(&change));
+    overrides.allow(entry("verbose"));
+    assert!(overrides.allows(&change));
 }

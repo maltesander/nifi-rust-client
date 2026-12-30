@@ -6,9 +6,13 @@ use super::index::EndpointIndex;
 
 pub fn emit_availability(canonical: &CanonicalSpec, index: &EndpointIndex<'_>) -> String {
     let mut out = String::new();
-    out.push_str("//! Generated endpoint availability table for canonical dynamic dispatch.\n\n");
+    out.push_str("//! Generated endpoint availability tables for dynamic mode.\n\n");
 
-    let versions = canonical_versions(canonical);
+    let versions: Vec<String> = canonical
+        .specs_oldest_first()
+        .into_iter()
+        .map(|(version, _)| version.to_string())
+        .collect();
     emit_detected_version(&mut out, &versions);
     emit_version_from_str(&mut out, &versions);
     emit_supported_versions(&mut out, &versions);
@@ -26,7 +30,6 @@ pub fn emit_availability(canonical: &CanonicalSpec, index: &EndpointIndex<'_>) -
     }
     out.push_str("}\n\n");
 
-    // Display as "METHOD /path" — used by error messages.
     out.push_str("impl Endpoint {\n");
     out.push_str("    /// `\"METHOD /path\"` form, used by error messages and tracing.\n");
     out.push_str("    pub fn as_str(&self) -> &'static str {\n");
@@ -43,8 +46,7 @@ pub fn emit_availability(canonical: &CanonicalSpec, index: &EndpointIndex<'_>) -
     out.push_str("}\n\n");
 
     // Per-endpoint version set.
-    out.push_str("/// `(Endpoint, supported versions)` for every canonical endpoint.\n");
-    out.push_str("/// The string slices are static — they live in the binary.\n");
+    out.push_str("/// `(Endpoint, supported versions)` for every endpoint.\n");
     out.push_str("pub const ENDPOINT_AVAILABILITY: &[(Endpoint, &[&str])] = &[\n");
     for ep in &index.endpoints {
         let variant = endpoint_variant_name(&ep.key.method, &ep.key.path);
@@ -75,7 +77,7 @@ pub fn emit_availability(canonical: &CanonicalSpec, index: &EndpointIndex<'_>) -
         }
         let endpoint_versions = &ep.versions;
         for (param, versions) in &ep.query_param_versions {
-            // Skip params that exist in every supporting version — no guard needed.
+            // Skip params that exist in every version of the endpoint, they need no guard.
             if versions == endpoint_versions {
                 continue;
             }
@@ -109,17 +111,6 @@ pub fn emit_availability(canonical: &CanonicalSpec, index: &EndpointIndex<'_>) -
     );
 
     crate::util::format_source(&out)
-}
-
-/// Versions discovered in the canonical spec, in semver order.
-fn canonical_versions(canonical: &CanonicalSpec) -> Vec<String> {
-    // `per_version_specs` is a BTreeMap, so its keys are in lexical order, which
-    // misorders versions once a two-digit minor appears (e.g. "2.10.0" < "2.9.0"
-    // as strings). Sort by semver so `versions.last()` — used for
-    // `LATEST_NIFI_VERSION` — and the emitted tables reflect true version order.
-    let mut versions: Vec<String> = canonical.per_version_specs.keys().cloned().collect();
-    crate::util::sort_versions_semver(&mut versions);
-    versions
 }
 
 /// Rust variant name for a version string, e.g. `"2.9.0"` → `"V2_9_0"`.

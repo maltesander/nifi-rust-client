@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 
-use super::common::{
-    build_accessor, default_path_param_value, default_required_query_param_value, find_endpoint,
-};
+use super::common::{call_args, older_versions_cfg};
 use super::overrides::{EndpointBehavior, lookup_endpoint_override};
 use crate::diff::{EndpointSummary, VersionDiff};
 use crate::parser::{ApiSpec, Endpoint, HttpMethod};
@@ -24,12 +22,6 @@ pub fn emit_endpoint_availability_tests(
     let mut tests: Vec<String> = Vec::new();
     let mut tested: HashSet<String> = HashSet::new();
 
-    // Collect all version features for cumulative gating.
-    let all_features: Vec<String> = all_specs
-        .iter()
-        .map(|(v, _)| version_to_feature(v))
-        .collect();
-
     for diff in diffs {
         if diff.endpoints.added.is_empty() {
             continue;
@@ -37,22 +29,7 @@ pub fn emit_endpoint_availability_tests(
 
         let to_feature = version_to_feature(&diff.to);
 
-        // Features for the "to" version and all later versions — the endpoint
-        // exists in all of these, so negative tests must exclude them all.
-        let supporting_features: Vec<&str> = all_features
-            .iter()
-            .skip_while(|f| f.as_str() != to_feature)
-            .map(|f| f.as_str())
-            .collect();
-        let negative_cfg = if supporting_features.len() == 1 {
-            format!("not(feature = \"{}\")", supporting_features[0])
-        } else {
-            let any_list: Vec<String> = supporting_features
-                .iter()
-                .map(|f| format!("feature = \"{f}\""))
-                .collect();
-            format!("not(any({}))", any_list.join(", "))
-        };
+        let negative_cfg = older_versions_cfg(all_specs, &diff.to);
 
         // Find the "to" spec so we can look up endpoint metadata.
         let to_spec = match all_specs.iter().find(|(v, _)| v == &diff.to) {
@@ -61,28 +38,24 @@ pub fn emit_endpoint_availability_tests(
         };
 
         for added in &diff.endpoints.added {
-            let ep_info = find_endpoint(to_spec, &added.method, &added.path);
+            let ep_info = to_spec.find_endpoint(&added.method, &added.path);
             let (endpoint, tag_group) = match ep_info {
                 Some(info) => info,
                 None => continue,
             };
 
             let base_name = test_base_name(&tag_group.accessor_fn, &endpoint.fn_name);
-            let accessor = build_accessor(&tag_group.accessor_fn);
-            let call_args = build_call_args(endpoint);
+            let accessor = format!("{}()", tag_group.accessor_fn);
+            let call_args = call_args(endpoint, None);
 
             // Track that this endpoint has at least one test (the negative test
             // is always generated below, so every endpoint that reaches here is tested).
-            tested.insert(endpoint_key(&added.method, &added.path));
+            tested.insert(format!("{} {}", added.method.as_str(), added.path));
 
-            // Consult the override registry. Overrides take precedence over
-            // the is_safe_endpoint heuristic — a tag-wide skip suppresses the
-            // positive test even for GET-with-id endpoints that would
-            // otherwise be emitted.
+            // An override wins over is_safe_endpoint.
             let override_entry =
                 lookup_endpoint_override(&added.method, &added.path, &tag_group.tag);
 
-            // Positive test — only for safe endpoints that aren't overridden.
             match override_entry {
                 Some(ov) => match &ov.behavior {
                     EndpointBehavior::SkipPositiveTest { reason } => {
@@ -116,7 +89,7 @@ async fn {base_name}_available() {{
                 None => {}
             }
 
-            // Negative test — only on versions that lack this endpoint.
+            // Negative test, only on versions that lack this endpoint.
             let negative_test = format!(
                 r#"#[cfg({negative_cfg})]
 #[tokio::test]
@@ -140,42 +113,15 @@ async fn {base_name}_unsupported() {{
         }
     }
 
-    if tests.is_empty() {
-        return (String::new(), tested);
-    }
-
-    let mut out = String::new();
-    out.push_str("// @generated — do not edit; run `cargo run -p nifi-openapi-gen`\n\n");
-    out.push_str("#![cfg(feature = \"dynamic\")]\n\n");
-    out.push_str("mod helpers;\n\n");
-    for test in tests {
-        out.push_str(&test);
-        out.push_str("\n\n");
-    }
-    (out, tested)
-}
-
-/// Build a key matching the format used by integration_coverage.rs for endpoints.
-fn endpoint_key(method: &HttpMethod, path: &str) -> String {
-    let m = match method {
-        HttpMethod::Get => "GET",
-        HttpMethod::Post => "POST",
-        HttpMethod::Put => "PUT",
-        HttpMethod::Delete => "DELETE",
-    };
-    format!("{m} {path}")
+    (tests.join("\n\n"), tested)
 }
 
 // ─── Private helpers ──────────────────────────────────────────────────────────
 
-/// Determine whether it's safe to call an endpoint positively in a test.
-///
-/// Safe means: GET with no required resource-specific path params,
-/// or POST on a process-groups path where we can use "root" as the ID.
+/// Whether a test can call the endpoint and expect success. True for GET
+/// endpoints whose path params all have a placeholder value that exists in a
+/// fresh NiFi. Other methods need a real request body.
 fn is_safe_endpoint(summary: &EndpointSummary, endpoint: &Endpoint) -> bool {
-    // Only GET endpoints without resource-specific path params are safe.
-    // POST/PUT/DELETE may have required body fields that Default::default()
-    // cannot satisfy, causing MissingRequiredField errors.
     if summary.method != HttpMethod::Get {
         return false;
     }
@@ -186,47 +132,6 @@ fn is_safe_endpoint(summary: &EndpointSummary, endpoint: &Endpoint) -> bool {
             "id" | "process_group_id" | "parent_group_id" | "producer"
         )
     })
-}
-
-/// Build the argument list for the function call.
-/// All path params are passed as regular arguments in declaration order.
-fn build_call_args(endpoint: &Endpoint) -> String {
-    let mut args: Vec<String> = Vec::new();
-
-    // Path params — all passed in declaration order.
-    for pp in &endpoint.path_params {
-        let val = default_path_param_value(&pp.name);
-        args.push(format!("\"{val}\""));
-    }
-
-    // Add request body (if any).
-    match &endpoint.body_kind {
-        Some(crate::parser::RequestBodyKind::Json) => {
-            args.push("&Default::default()".to_string());
-        }
-        Some(crate::parser::RequestBodyKind::OctetStream) => {
-            args.push("None".to_string()); // filename
-            args.push("vec![]".to_string()); // data
-        }
-        Some(crate::parser::RequestBodyKind::Multipart) => {
-            args.push("\"test.xml\"".to_string()); // filename
-            args.push("vec![]".to_string()); // data
-        }
-        Some(crate::parser::RequestBodyKind::Wildcard)
-        | Some(crate::parser::RequestBodyKind::FormEncoded)
-        | None => {}
-    }
-
-    // Add query params — all None (optional) or a default for required ones.
-    for qp in &endpoint.query_params {
-        if qp.required {
-            args.push(default_required_query_param_value(&qp.ty));
-        } else {
-            args.push("None".to_string());
-        }
-    }
-
-    args.join(",\n        ")
 }
 
 /// Collect the set of tested endpoint keys without generating code.

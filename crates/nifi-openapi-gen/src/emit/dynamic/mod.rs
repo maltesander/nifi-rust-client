@@ -1,7 +1,5 @@
-//! Canonical-superset dynamic-mode emitter.
-//!
-//! Produces the dispatch-free dynamic surface into `$OUT_DIR/dynamic/`.
-//! This is the canonical emitter after Phase 4b renamed `dynamic` → `dynamic`.
+//! Emits the dynamic-mode client into `$OUT_DIR/dynamic/`: one set of types and
+//! methods that covers every bundled NiFi version.
 
 mod api;
 mod availability;

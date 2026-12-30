@@ -9,15 +9,15 @@ use serde_json::Value;
 pub enum RequestBodyKind {
     /// application/json with a $ref schema.
     Json,
-    /// application/octet-stream — raw bytes.
+    /// application/octet-stream: raw bytes.
     OctetStream,
-    /// application/x-www-form-urlencoded — skipped by emitters, handled by
+    /// application/x-www-form-urlencoded: skipped by emitters, handled by
     /// hand-written client code (currently only /access/token).
     FormEncoded,
-    /// multipart/form-data — a file upload with optional metadata fields.
+    /// multipart/form-data: a file upload with optional metadata fields.
     Multipart,
-    /// */* — NiFi's idiom for "body allowed but shape unspecified".
-    /// Emitted as a no-body variant unless the endpoint is overridden.
+    /// */*: NiFi's idiom for "body allowed but shape unspecified". The
+    /// generated method sends no body.
     Wildcard,
 }
 
@@ -37,13 +37,13 @@ impl RequestBodyKind {
 pub enum ResponseBodyKind {
     /// application/json, schema via $ref.
     Json { schema_ref: String },
-    /// text/plain — returned as `String`.
+    /// text/plain: returned as `String`.
     Text,
-    /// application/octet-stream — returned as `Vec<u8>`.
+    /// application/octet-stream: returned as `Vec<u8>`.
     OctetStream,
-    /// application/xml — returned as `String`. No deserialization.
+    /// application/xml: returned as `String` without parsing it.
     Xml,
-    /// */* — returned as `Vec<u8>`. Caller interprets.
+    /// */*: returned as `Vec<u8>` for the caller to interpret.
     Wildcard,
     /// No body (2xx without content).
     Empty,
@@ -91,7 +91,7 @@ pub fn resolve_response_body(content: &Value, json_pointer: &str) -> ResponseBod
             let name = r.trim_start_matches("#/components/schemas/").to_string();
             return ResponseBodyKind::Json { schema_ref: name };
         }
-        // application/json without a $ref: inline schema — treat as opaque
+        // application/json without a $ref: inline schema, treated as opaque
         // serde_json::Value.
         return ResponseBodyKind::Json {
             schema_ref: "serde_json::Value".to_string(),

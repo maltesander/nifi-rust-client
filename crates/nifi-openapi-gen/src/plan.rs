@@ -31,6 +31,106 @@ impl FileEdit {
             | Self::CreateOrReplaceBlock { path, .. } => path,
         }
     }
+
+    /// The part of the file this edit writes. No two edits may share one.
+    fn target(&self) -> &str {
+        match self {
+            Self::Overwrite { .. } => "(full overwrite)",
+            Self::ReplaceBlock { start_marker, .. }
+            | Self::CreateOrReplaceBlock { start_marker, .. } => start_marker,
+        }
+    }
+
+    /// Compute the file content after this edit, without writing it.
+    fn render(&self) -> Result<Rendered, Vec<PlanError>> {
+        let path = self.path();
+        let on_disk = match std::fs::read_to_string(path) {
+            Ok(content) => Some(content),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(source) => return Err(vec![io_error(path, source)]),
+        };
+        let planned = match self {
+            Self::Overwrite { content, .. } => {
+                if on_disk.is_none() {
+                    return Err(vec![file_not_found(path)]);
+                }
+                content.clone()
+            }
+            Self::ReplaceBlock {
+                start_marker,
+                end_marker,
+                content,
+                ..
+            } => {
+                let Some(base) = &on_disk else {
+                    return Err(vec![file_not_found(path)]);
+                };
+                replace_block(path, base, start_marker, end_marker, content)?
+            }
+            Self::CreateOrReplaceBlock {
+                start_marker,
+                end_marker,
+                content,
+                template,
+                ..
+            } => {
+                let base = on_disk.as_ref().unwrap_or(template);
+                replace_block(path, base, start_marker, end_marker, content)?
+            }
+        };
+        Ok(Rendered { on_disk, planned })
+    }
+}
+
+/// A file before and after an edit. `on_disk` is `None` if the file is missing.
+struct Rendered {
+    on_disk: Option<String>,
+    planned: String,
+}
+
+impl Rendered {
+    fn is_up_to_date(&self) -> bool {
+        self.on_disk.as_ref() == Some(&self.planned)
+    }
+}
+
+fn file_not_found(path: &Path) -> PlanError {
+    PlanError::FileNotFound {
+        path: path.to_path_buf(),
+    }
+}
+
+fn io_error(path: &Path, source: std::io::Error) -> PlanError {
+    PlanError::IoError {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+fn replace_block(
+    path: &Path,
+    base: &str,
+    start_marker: &str,
+    end_marker: &str,
+    content: &str,
+) -> Result<String, Vec<PlanError>> {
+    let missing: Vec<PlanError> = [start_marker, end_marker]
+        .into_iter()
+        .filter(|marker| !base.contains(marker))
+        .map(|marker| PlanError::MarkerNotFound {
+            path: path.to_path_buf(),
+            marker: marker.to_string(),
+        })
+        .collect();
+    if !missing.is_empty() {
+        return Err(missing);
+    }
+    Ok(crate::util::replace_between_markers(
+        base,
+        start_marker,
+        end_marker,
+        content,
+    ))
 }
 
 #[derive(Debug)]
@@ -171,104 +271,17 @@ impl MutationPlan {
     /// Validate all edits without writing anything.
     pub fn validate(&self) -> Result<(), Vec<PlanError>> {
         let mut errors = Vec::new();
-        let mut seen_targets: HashSet<(PathBuf, String)> = HashSet::new();
+        let mut seen: HashSet<(&Path, &str)> = HashSet::new();
 
         for edit in &self.edits {
-            match edit {
-                FileEdit::Overwrite { path, .. } => {
-                    if !path.exists() {
-                        errors.push(PlanError::FileNotFound { path: path.clone() });
-                        continue;
-                    }
-                    let key = (path.clone(), String::new());
-                    if !seen_targets.insert(key) {
-                        errors.push(PlanError::DuplicateTarget {
-                            path: path.clone(),
-                            marker: "(full overwrite)".into(),
-                        });
-                    }
-                }
-                FileEdit::ReplaceBlock {
-                    path,
-                    start_marker,
-                    end_marker,
-                    ..
-                } => {
-                    if !path.exists() {
-                        errors.push(PlanError::FileNotFound { path: path.clone() });
-                        continue;
-                    }
-                    let content = match std::fs::read_to_string(path) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            errors.push(PlanError::IoError {
-                                path: path.clone(),
-                                source: e,
-                            });
-                            continue;
-                        }
-                    };
-                    if !content.contains(start_marker.as_str()) {
-                        errors.push(PlanError::MarkerNotFound {
-                            path: path.clone(),
-                            marker: start_marker.clone(),
-                        });
-                    }
-                    if !content.contains(end_marker.as_str()) {
-                        errors.push(PlanError::MarkerNotFound {
-                            path: path.clone(),
-                            marker: end_marker.clone(),
-                        });
-                    }
-                    let key = (path.clone(), start_marker.clone());
-                    if !seen_targets.insert(key) {
-                        errors.push(PlanError::DuplicateTarget {
-                            path: path.clone(),
-                            marker: start_marker.clone(),
-                        });
-                    }
-                }
-                FileEdit::CreateOrReplaceBlock {
-                    path,
-                    start_marker,
-                    end_marker,
-                    template,
-                    ..
-                } => {
-                    let content = if path.exists() {
-                        match std::fs::read_to_string(path) {
-                            Ok(c) => c,
-                            Err(e) => {
-                                errors.push(PlanError::IoError {
-                                    path: path.clone(),
-                                    source: e,
-                                });
-                                continue;
-                            }
-                        }
-                    } else {
-                        template.clone()
-                    };
-                    if !content.contains(start_marker.as_str()) {
-                        errors.push(PlanError::MarkerNotFound {
-                            path: path.clone(),
-                            marker: start_marker.clone(),
-                        });
-                    }
-                    if !content.contains(end_marker.as_str()) {
-                        errors.push(PlanError::MarkerNotFound {
-                            path: path.clone(),
-                            marker: end_marker.clone(),
-                        });
-                    }
-                    let key = (path.clone(), start_marker.clone());
-                    if !seen_targets.insert(key) {
-                        errors.push(PlanError::DuplicateTarget {
-                            path: path.clone(),
-                            marker: start_marker.clone(),
-                        });
-                    }
-                }
+            if let Err(e) = edit.render() {
+                errors.extend(e);
+            }
+            if !seen.insert((edit.path(), edit.target())) {
+                errors.push(PlanError::DuplicateTarget {
+                    path: edit.path().to_path_buf(),
+                    marker: edit.target().to_string(),
+                });
             }
         }
 
@@ -289,76 +302,18 @@ impl MutationPlan {
             drifted: Vec::new(),
             up_to_date: 0,
         };
-
         for edit in &self.edits {
-            let (on_disk, planned) = match edit {
-                FileEdit::Overwrite { path, content } => {
-                    let on_disk = std::fs::read_to_string(path).unwrap_or_default();
-                    (on_disk, content.clone())
-                }
-                FileEdit::ReplaceBlock {
-                    path,
-                    start_marker,
-                    end_marker,
-                    content,
-                } => {
-                    let on_disk = std::fs::read_to_string(path).map_err(|e| {
-                        vec![PlanError::IoError {
-                            path: path.clone(),
-                            source: e,
-                        }]
-                    })?;
-                    let planned = crate::util::replace_between_markers(
-                        &on_disk,
-                        start_marker,
-                        end_marker,
-                        content,
-                    );
-                    (on_disk, planned)
-                }
-                FileEdit::CreateOrReplaceBlock {
-                    path,
-                    start_marker,
-                    end_marker,
-                    content,
-                    template,
-                } => {
-                    let on_disk = if path.exists() {
-                        std::fs::read_to_string(path).map_err(|e| {
-                            vec![PlanError::IoError {
-                                path: path.clone(),
-                                source: e,
-                            }]
-                        })?
-                    } else {
-                        String::new()
-                    };
-                    let base = if path.exists() {
-                        &on_disk
-                    } else {
-                        template.as_str()
-                    };
-                    let planned = crate::util::replace_between_markers(
-                        base,
-                        start_marker,
-                        end_marker,
-                        content,
-                    );
-                    (on_disk, planned)
-                }
-            };
-
-            if on_disk == planned {
+            let rendered = edit.render()?;
+            if rendered.is_up_to_date() {
                 report.up_to_date += 1;
             } else {
-                let diff_lines = simple_diff(&on_disk, &planned);
+                let on_disk = rendered.on_disk.unwrap_or_default();
                 report.drifted.push(DriftEntry {
                     path: edit.path().to_path_buf(),
-                    diff_lines,
+                    diff_lines: simple_diff(&on_disk, &rendered.planned),
                 });
             }
         }
-
         Ok(report)
     }
 
@@ -366,103 +321,21 @@ impl MutationPlan {
     pub fn apply(&self) -> Result<ApplyReport, Vec<PlanError>> {
         self.validate()?;
         let mut report = ApplyReport::default();
-
         for edit in &self.edits {
-            match edit {
-                FileEdit::Overwrite { path, content } => {
-                    let on_disk = std::fs::read_to_string(path).unwrap_or_default();
-                    if on_disk == *content {
-                        report.unchanged += 1;
-                    } else {
-                        std::fs::write(path, content).map_err(|e| {
-                            vec![PlanError::IoError {
-                                path: path.clone(),
-                                source: e,
-                            }]
-                        })?;
-                        println!("  wrote {}", path.display());
-                        report.written += 1;
-                    }
-                }
-                FileEdit::ReplaceBlock {
-                    path,
-                    start_marker,
-                    end_marker,
-                    content,
-                } => {
-                    let on_disk = std::fs::read_to_string(path).map_err(|e| {
-                        vec![PlanError::IoError {
-                            path: path.clone(),
-                            source: e,
-                        }]
-                    })?;
-                    let patched = crate::util::replace_between_markers(
-                        &on_disk,
-                        start_marker,
-                        end_marker,
-                        content,
-                    );
-                    if on_disk == patched {
-                        report.unchanged += 1;
-                    } else {
-                        std::fs::write(path, &patched).map_err(|e| {
-                            vec![PlanError::IoError {
-                                path: path.clone(),
-                                source: e,
-                            }]
-                        })?;
-                        println!("  wrote {}", path.display());
-                        report.written += 1;
-                    }
-                }
-                FileEdit::CreateOrReplaceBlock {
-                    path,
-                    start_marker,
-                    end_marker,
-                    content,
-                    template,
-                } => {
-                    let on_disk = if path.exists() {
-                        std::fs::read_to_string(path).map_err(|e| {
-                            vec![PlanError::IoError {
-                                path: path.clone(),
-                                source: e,
-                            }]
-                        })?
-                    } else {
-                        if let Some(parent) = path.parent() {
-                            std::fs::create_dir_all(parent).map_err(|e| {
-                                vec![PlanError::IoError {
-                                    path: path.clone(),
-                                    source: e,
-                                }]
-                            })?;
-                        }
-                        println!("  created {}", path.display());
-                        template.clone()
-                    };
-                    let patched = crate::util::replace_between_markers(
-                        &on_disk,
-                        start_marker,
-                        end_marker,
-                        content,
-                    );
-                    if on_disk == patched && path.exists() {
-                        report.unchanged += 1;
-                    } else {
-                        std::fs::write(path, &patched).map_err(|e| {
-                            vec![PlanError::IoError {
-                                path: path.clone(),
-                                source: e,
-                            }]
-                        })?;
-                        if on_disk != patched {
-                            println!("  wrote {}", path.display());
-                        }
-                        report.written += 1;
-                    }
-                }
+            // Rendered again for each edit, because an earlier one may have
+            // changed another block of the same file.
+            let rendered = edit.render()?;
+            if rendered.is_up_to_date() {
+                report.unchanged += 1;
+                continue;
             }
+            let path = edit.path();
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| vec![io_error(path, e)])?;
+            }
+            std::fs::write(path, &rendered.planned).map_err(|e| vec![io_error(path, e)])?;
+            println!("  wrote {}", path.display());
+            report.written += 1;
         }
         Ok(report)
     }

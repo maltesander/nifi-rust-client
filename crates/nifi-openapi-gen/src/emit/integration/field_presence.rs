@@ -1,7 +1,8 @@
+use super::common::older_versions_cfg;
 use super::overrides::lookup_field_presence_override;
 use crate::diff::VersionDiff;
 use crate::parser::ApiSpec;
-use crate::util::version_to_feature;
+use crate::util::{camel_to_snake, version_to_feature};
 
 /// Mapping of type names to integration test fetch expressions.
 /// Each entry: (type_name, fetch_expr, field_access_prefix)
@@ -41,31 +42,10 @@ pub fn emit_field_presence_tests(all_specs: &[(String, ApiSpec)], diffs: &[Versi
 
     let mut tests: Vec<String> = Vec::new();
 
-    // Collect all version features for cumulative gating.
-    let all_features: Vec<String> = all_specs
-        .iter()
-        .map(|(v, _)| version_to_feature(v))
-        .collect();
-
     for diff in diffs {
         let to_feature = version_to_feature(&diff.to);
 
-        // Features for the "to" version and all later versions — the field
-        // exists in all of these, so negative tests must exclude them all.
-        let supporting_features: Vec<&str> = all_features
-            .iter()
-            .skip_while(|f| f.as_str() != to_feature)
-            .map(|f| f.as_str())
-            .collect();
-        let negative_cfg = if supporting_features.len() == 1 {
-            format!("not(feature = \"{}\")", supporting_features[0])
-        } else {
-            let any_list: Vec<String> = supporting_features
-                .iter()
-                .map(|f| format!("feature = \"{f}\""))
-                .collect();
-            format!("not(any({}))", any_list.join(", "))
-        };
+        let negative_cfg = older_versions_cfg(all_specs, &diff.to);
 
         for tc in &diff.types.changed {
             if tc.added_fields.is_empty() {
@@ -85,7 +65,7 @@ pub fn emit_field_presence_tests(all_specs: &[(String, ApiSpec)], diffs: &[Versi
                 // Check whether this field is overridden as conditional-by-design.
                 let override_entry = lookup_field_presence_override(&tc.name, &snake_field);
 
-                // Positive: field is Some on the version that added it — unless overridden.
+                // Positive: field is Some on the version that added it, unless overridden.
                 if let Some(ov) = override_entry {
                     tests.push(format!(
                         "// positive test for `{type_name}.{field_name}` skipped by overrides\n\
@@ -132,26 +112,7 @@ async fn {test_base}_absent() {{
         }
     }
 
-    if tests.is_empty() {
-        return String::new();
-    }
-
-    let mut out = String::from(
-        "// @generated — do not edit; run `cargo run -p nifi-openapi-gen`\n\n#![cfg(feature = \"dynamic\")]\n\nmod helpers;\n\n",
-    );
-    out.push_str(&tests.join("\n"));
-    out
-}
-
-fn camel_to_snake(s: &str) -> String {
-    let mut result = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if c.is_uppercase() && i > 0 {
-            result.push('_');
-        }
-        result.push(c.to_ascii_lowercase());
-    }
-    result
+    tests.join("\n")
 }
 
 #[cfg(test)]
@@ -320,12 +281,5 @@ mod tests {
             result.contains("skipped by overrides"),
             "generated file should explain why, got:\n{result}"
         );
-    }
-
-    #[test]
-    fn camel_to_snake_works() {
-        assert_eq!(camel_to_snake("eventTimestamp"), "event_timestamp");
-        assert_eq!(camel_to_snake("physicalState"), "physical_state");
-        assert_eq!(camel_to_snake("id"), "id");
     }
 }

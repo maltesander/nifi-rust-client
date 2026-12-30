@@ -344,7 +344,7 @@ fn emit_string_enum_generates_enum_and_display() {
         tags: vec![],
     };
 
-    // find the file that contains this type — with no tags it goes to common.rs
+    // find the file that contains this type, with no tags it goes to common.rs
     let files = emit_types(&spec);
     let common = files.iter().find(|(n, _)| n == "common.rs").unwrap();
 
@@ -463,4 +463,33 @@ fn emit_read_only_field_has_doc_annotation() {
         !out.contains("#[serde(skip_serializing)]"),
         "read-only fields must not have skip_serializing: {out}"
     );
+}
+
+#[test]
+fn field_is_renamed_when_camel_case_does_not_give_the_wire_name() {
+    use nifi_openapi_gen::parser::{ApiSpec, Field, FieldType, TypeDef, TypeKind};
+
+    let field = |rust: &str, wire: &str| Field {
+        rust_name: rust.to_string(),
+        serde_name: wire.to_string(),
+        ty: FieldType::Str,
+        doc: None,
+        read_only: false,
+        deprecated: false,
+    };
+    let spec = ApiSpec {
+        tags: vec![],
+        all_types: vec![TypeDef {
+            name: "LinkDto".to_string(),
+            kind: TypeKind::Dto,
+            fields: vec![field("u_r_l", "URL"), field("node_id", "nodeId")],
+            doc: None,
+        }],
+    };
+    let out: String = nifi_openapi_gen::emit_types(&spec)
+        .into_iter()
+        .map(|(_, content)| content)
+        .collect();
+    assert!(out.contains("#[serde(rename = \"URL\")]"), "{out}");
+    assert!(!out.contains("rename = \"nodeId\""), "{out}");
 }

@@ -264,5 +264,5 @@ fn no_drift_when_endpoint_only_exists_in_one_version() {
         )],
     );
     let specs = vec![("2.8.0".to_string(), v1), ("2.9.0".to_string(), v2)];
-    naming::check_drift(&specs); // must not panic — different paths are different endpoints
+    naming::check_drift(&specs); // must not panic, different paths are different endpoints
 }

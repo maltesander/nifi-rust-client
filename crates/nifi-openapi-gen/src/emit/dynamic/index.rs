@@ -2,7 +2,7 @@
 //!
 //! Each `CanonicalEndpoint` carries only `(tag, raw_operation_id, versions)`.
 //! The emitters need the full per-version `Endpoint` struct (params, return
-//! types, body kinds) — this module looks up the latest supporting version
+//! types, body kinds). This module looks up the latest supporting version
 //! and exposes it as `IndexedEndpoint`. It also computes per-query-param
 //! `VersionSet`s by walking every `Endpoint` for the same `(method, path)`
 //! across `per_version_specs`.
@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use crate::canonical::{CanonicalSpec, EndpointKey, VersionSet};
-use crate::parser::{ApiSpec, Endpoint};
+use crate::parser::Endpoint;
 
 /// One canonical endpoint with the data needed to emit a method body.
 #[derive(Debug)]
@@ -60,19 +60,8 @@ fn find_latest_endpoint<'a>(
     let versions: Vec<String> = canon.versions.to_vec();
     for version in versions.iter().rev() {
         let spec = canonical.per_version_specs.get(version)?;
-        if let Some(found) = scan_spec(spec, key) {
+        if let Some((found, _)) = spec.find_endpoint(&key.method, &key.path) {
             return Some(found);
-        }
-    }
-    None
-}
-
-fn scan_spec<'a>(spec: &'a ApiSpec, key: &EndpointKey) -> Option<&'a Endpoint> {
-    for tag in &spec.tags {
-        for ep in &tag.endpoints {
-            if ep.method == key.method && ep.path == key.path {
-                return Some(ep);
-            }
         }
     }
     None
@@ -84,7 +73,7 @@ fn collect_query_param_versions(
 ) -> BTreeMap<String, VersionSet> {
     let mut out: BTreeMap<String, VersionSet> = BTreeMap::new();
     for (version, spec) in &canonical.per_version_specs {
-        if let Some(ep) = scan_spec(spec, key) {
+        if let Some((ep, _)) = spec.find_endpoint(&key.method, &key.path) {
             for qp in &ep.query_params {
                 out.entry(qp.name.clone()).or_default().insert(version);
             }

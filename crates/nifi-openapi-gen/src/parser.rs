@@ -2,6 +2,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 pub use crate::content_type::RequestBodyKind;
+use crate::util::{camel_to_snake, capitalize_first};
 
 #[derive(Debug, Clone)]
 pub struct ApiSpec {
@@ -10,12 +11,24 @@ pub struct ApiSpec {
     pub all_types: Vec<TypeDef>,
 }
 
+impl ApiSpec {
+    /// Find an endpoint, and the tag it belongs to, by method and path.
+    pub fn find_endpoint(&self, method: &HttpMethod, path: &str) -> Option<(&Endpoint, &TagGroup)> {
+        self.tags.iter().find_map(|tag| {
+            tag.endpoints
+                .iter()
+                .find(|ep| ep.method == *method && ep.path == path)
+                .map(|ep| (ep, tag))
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TagGroup {
     pub tag: String,
     pub struct_name: String, // e.g. "Flow"
-    pub module_name: String, // e.g. "flow"  — used for file/module names
-    pub accessor_fn: String, // e.g. "flow" — used for NifiClient method name
+    pub module_name: String, // file and module name, e.g. "flow"
+    pub accessor_fn: String, // method on the client, e.g. "flow"
     pub types: Vec<TypeDef>, // types used by this tag's endpoints
     pub endpoints: Vec<Endpoint>,
 }
@@ -23,8 +36,13 @@ pub struct TagGroup {
 #[derive(Debug, Clone)]
 pub enum TypeKind {
     Dto,
-    Entity { field: String, inner: String }, // field name + inner DTO name
-    StringEnum(Vec<String>), // wire-value strings, e.g. ["KEEP_EXISTING", "REPLACE"]
+    /// JSON envelope: the name of its only field and the DTO inside it.
+    Entity {
+        field: String,
+        inner: String,
+    },
+    /// Wire values, for example `["KEEP_EXISTING", "REPLACE"]`.
+    StringEnum(Vec<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -61,7 +79,7 @@ pub enum FieldType {
     F64,
     Opt(Box<FieldType>),
     List(Box<FieldType>),
-    /// Inline string enum — emitter generates a named type `{StructName}{PropName}`
+    /// Inline string enum. The emitter generates a named type `{StructName}{PropName}`.
     Enum(Vec<String>),
     /// Reference to another named type
     Ref(String),
@@ -142,8 +160,8 @@ pub struct HeaderParam {
 
 /// One multipart/form-data field declared in a request-body schema.
 /// Populated only for endpoints whose `body_kind == Multipart`; empty
-/// otherwise. The `file` property is excluded — it is passed through the
-/// existing `filename` / `data` method arguments by the emitter.
+/// otherwise. The `file` property is excluded, because generated methods
+/// take it as `filename` and `data`.
 #[derive(Debug, Clone)]
 pub struct MultipartField {
     /// Wire-level form field name (e.g. "clientId", "groupName").
@@ -194,9 +212,7 @@ pub struct Endpoint {
     /// If response_type is an Entity, the field name to unwrap.
     pub response_field: Option<String>,
     /// Content-type classification of the success response body.
-    /// Currently informational only — emitters still consume
-    /// `response_type`/`response_inner`/`response_field` for code generation.
-    /// Task 3.2 will migrate emitters to consume `response_kind` directly.
+    /// Emitters choose the HTTP helper and the return type by it.
     pub response_kind: crate::content_type::ResponseBodyKind,
     pub query_params: Vec<QueryParam>,
     pub header_params: Vec<HeaderParam>,
@@ -220,7 +236,7 @@ pub fn load(path: &str) -> ApiSpec {
         .as_object()
         .unwrap_or_else(|| panic!("missing components.schemas"));
     let all_types = parse_all_types(schemas);
-    let tags = parse_tags(&spec, schemas, &all_types);
+    let tags = parse_tags(&spec, &all_types);
     let mut all_types = all_types;
 
     // Collect StringEnum TypeDefs from query params across all tags
@@ -259,15 +275,26 @@ fn parse_type_def(name: &str, schema: &Value) -> Option<TypeDef> {
     let props = match schema.get("properties").and_then(|p| p.as_object()) {
         Some(p) => p,
         None => {
-            // Skip non-object schemas (string enums, arrays, etc. at top level)
-            if schema
-                .get("type")
-                .and_then(|t| t.as_str())
-                .is_some_and(|t| t != "object")
-            {
-                return None;
+            match schema.get("type").and_then(|t| t.as_str()) {
+                Some("object") => {}
+                // Top-level enums, arrays and scalars have no struct.
+                Some(_) => return None,
+                None => crate::parser_strict::panic_unknown(
+                    "schema",
+                    &format!("/components/schemas/{name}"),
+                    "no \"type\" and no \"properties\"",
+                ),
             }
-            // Generate empty struct for object schemas without properties
+            // An empty struct is only right if nothing else describes the content.
+            const DESCRIBING_KEYS: [&str; 5] =
+                ["additionalProperties", "allOf", "anyOf", "oneOf", "$ref"];
+            if let Some(key) = DESCRIBING_KEYS.iter().find(|k| schema.get(**k).is_some()) {
+                crate::parser_strict::panic_unknown(
+                    "schema",
+                    &format!("/components/schemas/{name}"),
+                    &format!("object without \"properties\" but with {key:?}"),
+                );
+            }
             return Some(TypeDef {
                 name: rust_name,
                 kind: TypeKind::Dto,
@@ -294,7 +321,7 @@ fn parse_type_def(name: &str, schema: &Value) -> Option<TypeDef> {
         let (prop_name, prop_val) = props.iter().next().unwrap();
         if let Some(ref_name) = extract_ref(prop_val) {
             let inner = spec_name_to_rust(&ref_name);
-            let field = prop_name_to_rust(prop_name);
+            let field = camel_to_snake(prop_name);
             return Some(TypeDef {
                 name: rust_name,
                 kind: TypeKind::Entity { field, inner },
@@ -321,7 +348,7 @@ fn parse_type_def(name: &str, schema: &Value) -> Option<TypeDef> {
                 FieldType::Opt(Box::new(base_ty))
             };
             Field {
-                rust_name: prop_name_to_rust(prop_name),
+                rust_name: camel_to_snake(prop_name),
                 serde_name: prop_name.clone(),
                 ty,
                 doc: prop_val
@@ -364,7 +391,7 @@ fn parse_field_type(prop: &Value, json_pointer: &str) -> FieldType {
                     .collect();
                 return FieldType::Enum(vs);
             }
-            // NiFi servers don't always honour `string + format: date-time` —
+            // NiFi servers don't always honour `string + format: date-time`.
             // 2.9.0+ emits some of these fields as JSON integers (Unix ms).
             // The emitter maps DateTimeStr to a wrapper that accepts both
             // shapes. Other string formats (`uuid`, `byte`, etc.) currently
@@ -398,7 +425,7 @@ fn parse_field_type(prop: &Value, json_pointer: &str) -> FieldType {
                 // even when the spec says type: string (e.g. unset processor properties).
                 FieldType::Map(Box::new(FieldType::Opt(Box::new(value_ty))))
             } else {
-                // object without additionalProperties — treat as opaque JSON value
+                // object without additionalProperties, treated as an opaque JSON value
                 FieldType::Ref("serde_json::Value".to_string())
             }
         }
@@ -431,18 +458,6 @@ fn spec_name_to_rust(name: &str) -> String {
     }
 }
 
-/// Convert camelCase property name to snake_case.
-fn prop_name_to_rust(name: &str) -> String {
-    let mut out = String::new();
-    for (i, ch) in name.chars().enumerate() {
-        if ch.is_uppercase() && i > 0 {
-            out.push('_');
-        }
-        out.push(ch.to_ascii_lowercase());
-    }
-    out
-}
-
 /// Returns the first non-param path segment after the first `{param}`, or None.
 /// "/controller-services/{id}/config/analysis"   → Some("config")
 /// "/controller-services/{id}"                   → None
@@ -462,27 +477,45 @@ fn sub_group_segment(path: &str) -> Option<&str> {
     None
 }
 
-/// Capitalise the first character of a camelCase param name to produce PascalCase.
-/// "parameterContextHandlingStrategy" → "ParameterContextHandlingStrategy"
-fn pascal_case_param(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        None => String::new(),
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+/// NiFi's Java wrapper classes for params. The spec describes each one as an
+/// object, but on the wire the value is a plain string.
+const STRING_PARAM_WRAPPERS: [&str; 5] = [
+    "BulletinBoardPatternParameter",
+    "ClientIdParameter",
+    "DateTimeParameter",
+    "IntegerParameter",
+    "LongParameter",
+];
+
+/// Panic unless the param is a string or one of [`STRING_PARAM_WRAPPERS`].
+fn expect_string_schema(param: &Value, kind: &str, json_pointer: &str) {
+    // The schema is at `schema` in OpenAPI 3 and inline in OpenAPI 2.
+    let schema = param.get("schema").unwrap_or(param);
+    let ty = schema.get("type").and_then(|t| t.as_str());
+    if ty == Some("string") {
+        return;
     }
+    let reference = extract_ref(schema);
+    if reference
+        .as_deref()
+        .is_some_and(|name| STRING_PARAM_WRAPPERS.contains(&name))
+    {
+        return;
+    }
+    crate::parser_strict::panic_unknown(
+        kind,
+        json_pointer,
+        &format!("type={ty:?}, $ref={reference:?}"),
+    );
 }
 
-/// Decide whether a path param is a *multi-segment* value — one that
-/// legitimately contains `/` separators and must therefore NOT have its
-/// slashes percent-encoded (e.g. NiFi's `/policies/{action}/{resource}`,
-/// where `{resource}` is `process-groups/root`).
+/// Whether a path param may contain `/` separators, which must then not be
+/// percent-encoded. Example: `/policies/{action}/{resource}`, where `{resource}`
+/// is `process-groups/root`.
 ///
-/// The discriminator is the OpenAPI schema `pattern`: a plain param has
-/// none and stays single-segment; `.+` / `.*` permit any character
-/// including `/`, marking the param multi-segment. Any *other* pattern is
-/// an unrecognized shape — we panic with an actionable message rather than
-/// silently guessing slash-handling (consistent with the strict-parsing
-/// philosophy in `content_type.rs` / `parse_field_type`).
+/// The schema `pattern` decides: a plain param has none, `.+` and `.*` allow
+/// any character including `/`. Any other pattern panics, because guessing
+/// could produce a wrong URL.
 fn path_param_is_multi_segment(param: &Value, raw_name: &str) -> bool {
     let pattern = param
         .get("schema")
@@ -501,11 +534,7 @@ fn path_param_is_multi_segment(param: &Value, raw_name: &str) -> bool {
     }
 }
 
-fn parse_tags(
-    spec: &Value,
-    _schemas: &serde_json::Map<String, Value>,
-    all_types: &[TypeDef],
-) -> Vec<TagGroup> {
+fn parse_tags(spec: &Value, all_types: &[TypeDef]) -> Vec<TagGroup> {
     let paths = match spec["paths"].as_object() {
         Some(p) => p,
         None => return vec![],
@@ -519,18 +548,21 @@ fn parse_tags(
             None => continue,
         };
         for (http_method, op) in methods {
-            // HTTP methods we recognize. Path-item field names like "parameters"
-            // or "summary" are skipped explicitly. Any other method (HEAD, PATCH,
-            // OPTIONS, TRACE, ...) panics with parser_strict so the maintainer
-            // has to add a parser arm + an HTTP helper to client.rs rather than
-            // silently emitting incorrect code.
+            // Any other method (HEAD, PATCH, ...) needs an arm here and an HTTP
+            // helper in client.rs.
             let method = match http_method.as_str() {
                 "get" => HttpMethod::Get,
                 "post" => HttpMethod::Post,
                 "put" => HttpMethod::Put,
                 "delete" => HttpMethod::Delete,
-                // Path-item fields that are not HTTP operations — skip.
-                "parameters" | "summary" | "description" | "servers" | "$ref" => continue,
+                // Path-item fields without an effect on the generated code.
+                "summary" | "description" | "servers" => continue,
+                // Skipping these would silently drop parameters or operations.
+                "parameters" | "$ref" => crate::parser_strict::panic_unknown(
+                    "path_item_field",
+                    &format!("/paths{raw_path}/{http_method}"),
+                    "not supported at path level",
+                ),
                 other => crate::parser_strict::panic_unknown(
                     "http_method",
                     &format!("/paths{raw_path}/{other}"),
@@ -549,7 +581,7 @@ fn parse_tags(
 
             let operation_id = op["operationId"].as_str().unwrap_or("unknown");
             let stripped = strip_trailing_numeric_suffix(operation_id);
-            let fn_name = operation_id_to_fn_name(stripped);
+            let fn_name = camel_to_snake(stripped);
             let raw_operation_id = operation_id.to_string();
             let doc = op.get("summary").and_then(|s| s.as_str()).map(String::from);
             let description = op
@@ -564,9 +596,11 @@ fn parse_tags(
                 .filter(|p| p.get("in").and_then(|i| i.as_str()) == Some("path"))
                 .filter_map(|p| {
                     let raw = p.get("name").and_then(|n| n.as_str())?;
+                    let pointer = format!("/paths{raw_path}/{http_method}/parameters/{raw}");
+                    expect_string_schema(p, "path_param_type", &pointer);
                     let multi_segment = path_param_is_multi_segment(p, raw);
                     Some(PathParam {
-                        name: prop_name_to_rust(&raw.replace('-', "_")),
+                        name: camel_to_snake(raw),
                         doc: p
                             .get("description")
                             .and_then(|d| d.as_str())
@@ -583,7 +617,7 @@ fn parse_tags(
                 .filter(|p| p.get("in").and_then(|i| i.as_str()) == Some("query"))
                 .filter_map(|p| {
                     let name = p.get("name").and_then(|n| n.as_str())?;
-                    let rust_name = prop_name_to_rust(&name.replace('-', "_"));
+                    let rust_name = camel_to_snake(name);
                     let required = p.get("required").and_then(|r| r.as_bool()).unwrap_or(false);
                     // Schema may be at p["schema"] (OpenAPI 3) or p itself (OpenAPI 2)
                     let schema = p.get("schema").unwrap_or(p);
@@ -597,7 +631,7 @@ fn parse_tags(
                         });
 
                     let (ty, enum_type_name) = if let Some(variants) = enum_variants {
-                        let type_name = pascal_case_param(name);
+                        let type_name = capitalize_first(name);
                         (QueryParamType::Enum(variants), Some(type_name))
                     } else {
                         let scalar = match schema.get("type").and_then(|t| t.as_str()) {
@@ -616,12 +650,14 @@ fn parse_tags(
                                 }
                             }
                             Some("number") => QueryParamType::F64,
-                            Some("string") | None => QueryParamType::Str,
-                            Some(other) => crate::parser_strict::panic_unknown(
-                                "query_param_type",
-                                &format!("/paths{raw_path}/{http_method}/parameters/{name}"),
-                                &format!("type={other:?}"),
-                            ),
+                            _ => {
+                                expect_string_schema(
+                                    p,
+                                    "query_param_type",
+                                    &format!("/paths{raw_path}/{http_method}/parameters/{name}"),
+                                );
+                                QueryParamType::Str
+                            }
                         };
                         (scalar, None)
                     };
@@ -640,10 +676,8 @@ fn parse_tags(
                 })
                 .collect();
 
-            // Validate param locations. Unknown `in` values — including
-            // `cookie` if a future NiFi spec introduces one — panic via
-            // `panic_unknown` so the maintainer must add explicit support
-            // rather than silently losing the parameter.
+            // Panic on unknown param locations (such as `cookie`), so that no
+            // parameter is lost silently.
             for p in op["parameters"].as_array().unwrap_or(&vec![]).iter() {
                 let in_ = p.get("in").and_then(|v| v.as_str()).unwrap_or("");
                 if matches!(in_, "path" | "query" | "header") {
@@ -664,23 +698,12 @@ fn parse_tags(
                 .filter(|p| p.get("in").and_then(|i| i.as_str()) == Some("header"))
                 .filter_map(|p| {
                     let raw = p.get("name").and_then(|n| n.as_str())?;
-                    let schema = p.get("schema").unwrap_or(p);
-                    // Header scalar types follow the same allow-list as query params.
-                    // String is the only type used by current NiFi specs; integer
-                    // and boolean would also be valid HTTP header value types if a
-                    // future spec adds them, so we extend the allow-list defensively.
-                    match schema.get("type").and_then(|t| t.as_str()) {
-                        Some("string") | None => {}
-                        Some(other) => crate::parser_strict::panic_unknown(
-                            "header_param_type",
-                            &format!("/paths{raw_path}/{http_method}/parameters/{raw}"),
-                            &format!("type={other:?}"),
-                        ),
-                    }
+                    let pointer = format!("/paths{raw_path}/{http_method}/parameters/{raw}");
+                    expect_string_schema(p, "header_param_type", &pointer);
                     let required = p.get("required").and_then(|r| r.as_bool()).unwrap_or(false);
                     Some(HeaderParam {
                         name: raw.to_string(),
-                        rust_name: prop_name_to_rust(&raw.replace('-', "_")),
+                        rust_name: camel_to_snake(raw),
                         required,
                         doc: p
                             .get("description")
@@ -706,9 +729,11 @@ fn parse_tags(
                     crate::content_type::resolve_request_body(content, &pointer)
                 });
 
-            let multipart_fields: Vec<MultipartField> =
-                if matches!(body_kind, Some(RequestBodyKind::Multipart)) {
-                    request_body
+            let multipart_fields: Vec<MultipartField> = if matches!(
+                body_kind,
+                Some(RequestBodyKind::Multipart)
+            ) {
+                request_body
                         .and_then(|rb| rb.get("content"))
                         .and_then(|c| c.get("multipart/form-data"))
                         .and_then(|m| m.get("schema"))
@@ -729,20 +754,24 @@ fn parse_tags(
                                 .map(|props| {
                                     props
                                         .iter()
-                                        // Skip the file part — emitter threads
-                                        // it through the existing `filename` /
-                                        // `data` arguments.
+                                        // The file part is passed as `filename`
+                                        // and `data`.
                                         .filter(|(name, _)| name.as_str() != "file")
                                         .map(|(name, prop)| {
                                             let ty = match prop.get("type").and_then(|t| t.as_str())
                                             {
                                                 Some("number") => MultipartFieldType::F64,
                                                 Some("boolean") => MultipartFieldType::Bool,
-                                                _ => MultipartFieldType::String,
+                                                Some("string") => MultipartFieldType::String,
+                                                other => crate::parser_strict::panic_unknown(
+                                                    "multipart_field_type",
+                                                    &format!("/paths{raw_path}/{http_method}/requestBody/{name}"),
+                                                    &format!("type={other:?}"),
+                                                ),
                                             };
                                             MultipartField {
                                                 name: name.clone(),
-                                                rust_name: prop_name_to_rust(name),
+                                                rust_name: camel_to_snake(name),
                                                 ty,
                                                 required: required.contains(name),
                                                 doc: prop
@@ -761,13 +790,13 @@ fn parse_tags(
                             fields
                         })
                         .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
+            } else {
+                Vec::new()
+            };
 
             let responses = op.get("responses");
             // Pick the 2xx/default response to drive codegen. Prefer one that
-            // actually declares a content schema — some endpoints expose a
+            // actually declares a content schema, because some endpoints have a
             // body-less 200 (e.g. "no flow file to return") alongside a 202
             // carrying the real payload.
             let pick_response = |r: &serde_json::Value| -> Option<serde_json::Value> {
@@ -908,31 +937,12 @@ fn parse_tags(
             let module_name = tag.to_lowercase().replace(' ', "_");
             let accessor_fn = tag_to_accessor(&tag);
 
-            // Bucket endpoints into root vs. sub-group exactly as the legacy
-            // code did, so the flattened `endpoints` list preserves insertion
-            // order: root endpoints first, then sub-group endpoints walked in
-            // BTreeMap (alphabetical accessor_fn) order. This ordering is
-            // load-bearing — downstream emitters preserve insertion order, and
-            // the Phase 5 byte-identical gate relies on the flat list matching
-            // `root + sub_groups.flat_map(.endpoints)` from the old code.
-            let mut root_endpoints: Vec<Endpoint> = vec![];
-            let mut sub_map: std::collections::BTreeMap<String, Vec<Endpoint>> =
-                std::collections::BTreeMap::new();
-
-            for ep in all_endpoints {
-                match sub_group_segment(&ep.path) {
-                    None => root_endpoints.push(ep),
-                    Some(raw_seg) => {
-                        let accessor = raw_seg.replace('-', "_");
-                        sub_map.entry(accessor).or_default().push(ep);
-                    }
-                }
-            }
-
-            let mut endpoints: Vec<Endpoint> = root_endpoints;
-            for (_accessor, eps) in sub_map {
-                endpoints.extend(eps);
-            }
+            // Methods on a tag's root path come first, then those of each sub-path
+            // in alphabetical order. This is the method order in generated code.
+            let mut endpoints = all_endpoints;
+            endpoints.sort_by_key(|ep| {
+                sub_group_segment(&ep.path).map(|segment| segment.replace('-', "_"))
+            });
 
             TagGroup {
                 tag,
@@ -993,21 +1003,10 @@ fn validate_tag_identifier(tag: &str) {
     }
 }
 
-fn operation_id_to_fn_name(id: &str) -> String {
-    let mut out = String::new();
-    for (i, ch) in id.chars().enumerate() {
-        if ch.is_uppercase() && i > 0 {
-            out.push('_');
-        }
-        out.push(ch.to_ascii_lowercase());
-    }
-    out
-}
-
 /// Strips a single trailing `_N` suffix (where N is a decimal integer) from
-/// an `operationId`. Only one trailing group is stripped — `getFoo_1_2`
-/// becomes `getFoo_1`, not `getFoo`. The goal is to remove NiFi's Java-world
-/// collision-counter suffix, not to aggressively rewrite names.
+/// an `operationId`. Only one trailing group is stripped: `getFoo_1_2`
+/// becomes `getFoo_1`, not `getFoo`. NiFi's spec generator adds the suffix when
+/// two Java methods have the same name.
 ///
 /// Examples:
 ///   "getFoo"         -> "getFoo"
@@ -1080,8 +1079,7 @@ mod tests {
             },
             "components": {"schemas": {}}
         });
-        let schemas = spec["components"]["schemas"].as_object().unwrap().clone();
-        let _ = parse_tags(&spec, &schemas, &[]);
+        let _ = parse_tags(&spec, &[]);
     }
 
     #[test]
@@ -1090,8 +1088,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/2.9.0/nifi-api.json");
         let content = std::fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
-        let schemas = v["components"]["schemas"].as_object().unwrap().clone();
-        let tags = parse_tags(&v, &schemas, &[]);
+        let tags = parse_tags(&v, &[]);
         let all_eps: Vec<&Endpoint> = tags.iter().flat_map(|t| t.endpoints.iter()).collect();
         let ep = all_eps
             .iter()
@@ -1109,8 +1106,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/2.9.0/nifi-api.json");
         let content = std::fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
-        let schemas = v["components"]["schemas"].as_object().unwrap().clone();
-        let tags = parse_tags(&v, &schemas, &[]);
+        let tags = parse_tags(&v, &[]);
         let all_eps: Vec<&Endpoint> = tags.iter().flat_map(|t| t.endpoints.iter()).collect();
         let ep = all_eps
             .iter()
@@ -1128,8 +1124,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/2.9.0/nifi-api.json");
         let content = std::fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
-        let schemas = v["components"]["schemas"].as_object().unwrap().clone();
-        let tags = parse_tags(&v, &schemas, &[]);
+        let tags = parse_tags(&v, &[]);
         let ep = tags
             .iter()
             .flat_map(|t| t.endpoints.iter())
@@ -1147,8 +1142,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/2.9.0/nifi-api.json");
         let content = std::fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
-        let schemas = v["components"]["schemas"].as_object().unwrap().clone();
-        let tags = parse_tags(&v, &schemas, &[]);
+        let tags = parse_tags(&v, &[]);
         let ep = tags
             .iter()
             .flat_map(|t| t.endpoints.iter())
@@ -1165,7 +1159,7 @@ mod tests {
     // NOTE: no XML-only response exists in any bundled NiFi 2.x spec. The
     // only application/xml producer, /site-to-site/peers, also advertises
     // application/json, and resolve_response_body picks JSON first by
-    // design. XML endpoint verification is deferred to Task 3.3.
+    // design. So there is no real spec entry to test XML responses with.
 
     #[test]
     fn response_code_precedence_picks_first_2xx_with_content() {
@@ -1178,8 +1172,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/2.9.0/nifi-api.json");
         let content = std::fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
-        let schemas = v["components"]["schemas"].as_object().unwrap().clone();
-        let tags = parse_tags(&v, &schemas, &[]);
+        let tags = parse_tags(&v, &[]);
         let ep = tags
             .iter()
             .flat_map(|t| {
@@ -1203,8 +1196,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/2.9.0/nifi-api.json");
         let content = std::fs::read_to_string(&path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
-        let schemas = v["components"]["schemas"].as_object().unwrap().clone();
-        let tags = parse_tags(&v, &schemas, &[]);
+        let tags = parse_tags(&v, &[]);
         let ep = tags
             .iter()
             .flat_map(|t| t.endpoints.iter())

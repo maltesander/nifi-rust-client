@@ -1,23 +1,16 @@
 use std::collections::HashSet;
 
-use super::common::{
-    build_accessor, capitalize_first, default_path_param_value, default_required_query_param_value,
-    find_endpoint,
-};
+use super::common::call_args;
 use crate::diff::VersionDiff;
-use crate::parser::{ApiSpec, Endpoint};
-use crate::util::{version_to_feature, wire_to_pascal};
+use crate::parser::ApiSpec;
+use crate::util::{capitalize_first, version_to_feature, wire_to_pascal};
 
 /// Generates integration tests verifying enum query-param values are accepted
 /// on their origin version.
 ///
-/// The canonical superset model unions every enum variant across all
-/// supported versions into a single client-side enum. There is no longer
-/// any client-side rejection when a caller passes a "new" variant to an
-/// "old" server — the variant is sent as-is and the server decides what
-/// to do with it (typically 400 or 404). `UnsupportedEnumVariant` only
-/// fires on inbound deserialization of server responses, which is covered
-/// by unit tests. We therefore only emit positive acceptance tests here.
+/// Dynamic mode has one enum per query param with the variants of all versions,
+/// and sends the chosen variant without checking it against the server version.
+/// So there is nothing to test on older versions.
 ///
 /// Returns `(generated_code, tested_keys)` where tested_keys contains
 /// `"{TypeName}::{Variant}"` strings for each enum value that got tests.
@@ -48,7 +41,7 @@ pub fn emit_enum_coverage_tests(
                 }
 
                 // Look up the endpoint in the "to" spec.
-                let ep_info = find_endpoint(to_spec, &ep_change.method, &ep_change.path);
+                let ep_info = to_spec.find_endpoint(&ep_change.method, &ep_change.path);
                 let (endpoint, tag_group) = match ep_info {
                     Some(info) => info,
                     None => continue,
@@ -72,11 +65,7 @@ pub fn emit_enum_coverage_tests(
                     }
                 };
 
-                // Build the flat accessor: e.g. `flow()` or `process_groups()`.
-                let accessor = build_accessor(&tag_group.accessor_fn);
-
-                // Build the function call arguments.
-                let call_args = build_call_args(endpoint, &qp.rust_name, "ENUM_VALUE");
+                let accessor = format!("{}()", tag_group.accessor_fn);
 
                 for wire_value in &param_change.added_enum_values {
                     let variant = wire_to_pascal(wire_value);
@@ -87,7 +76,7 @@ pub fn emit_enum_coverage_tests(
                     let use_type =
                         format!("use nifi_rust_client::dynamic::types::{enum_type_name};");
                     let enum_arg = format!("Some({enum_type_name}::{variant})");
-                    let call_args_filled = call_args.replace("ENUM_VALUE", &enum_arg);
+                    let call_args = call_args(endpoint, Some((&qp.rust_name, &enum_arg)));
 
                     // Test: accepted on the version that introduced the variant.
                     let accepted_test = format!(
@@ -98,7 +87,7 @@ async fn {base_name}_accepted() {{
     {use_type}
 
     let client = helpers::dynamic_logged_in_client().await;
-    let result = client.{accessor}.{fn_name}({call_args_filled}).await;
+    let result = client.{accessor}.{fn_name}({call_args}).await;
     assert!(result.is_ok(), "expected {enum_type_name}::{variant} to be accepted, got: {{:?}}", result.unwrap_err());
 }}"#,
                         to_feature = to_feature,
@@ -106,7 +95,7 @@ async fn {base_name}_accepted() {{
                         base_name = base_name,
                         accessor = accessor,
                         fn_name = endpoint.fn_name,
-                        call_args_filled = call_args_filled,
+                        call_args = call_args,
                         enum_type_name = enum_type_name,
                         variant = variant,
                     );
@@ -118,61 +107,10 @@ async fn {base_name}_accepted() {{
         }
     }
 
-    if tests.is_empty() {
-        return (String::new(), tested);
-    }
-
-    let mut out = String::new();
-    out.push_str("// @generated — do not edit; run `cargo run -p nifi-openapi-gen`\n\n");
-    out.push_str("#![cfg(feature = \"dynamic\")]\n\n");
-    out.push_str("mod helpers;\n\n");
-    for test in tests {
-        out.push_str(&test);
-        out.push_str("\n\n");
-    }
-    (out, tested)
+    (tests.join("\n\n"), tested)
 }
 
 // ─── Private helpers ──────────────────────────────────────────────────────────
-
-/// Build the argument list for the function call.
-/// `enum_param_name` is the `rust_name` of the enum query param to fill;
-/// `enum_placeholder` is what to substitute for it.
-/// All other params get a default value.
-fn build_call_args(
-    endpoint: &Endpoint,
-    enum_param_rust_name: &str,
-    enum_placeholder: &str,
-) -> String {
-    let mut args: Vec<String> = Vec::new();
-
-    // Path params — all passed in declaration order.
-    for pp in &endpoint.path_params {
-        let val = default_path_param_value(&pp.name);
-        args.push(format!("\"{val}\""));
-    }
-
-    // Add request body (if any) — borrowed.
-    if endpoint.request_type.is_some() {
-        args.push("&Default::default()".to_string());
-    }
-
-    // Add query params.
-    for qp in &endpoint.query_params {
-        if qp.rust_name == enum_param_rust_name {
-            args.push(enum_placeholder.to_string());
-        } else {
-            // Default: None for optional, sensible literal for required.
-            if qp.required {
-                args.push(default_required_query_param_value(&qp.ty));
-            } else {
-                args.push("None".to_string());
-            }
-        }
-    }
-
-    args.join(",\n        ")
-}
 
 /// Collect the set of tested enum value keys without generating code.
 pub fn collect_enum_metadata(

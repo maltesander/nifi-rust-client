@@ -7,7 +7,7 @@
 //!
 //! Every exception lives here so new NiFi quirks surface in one place. To add
 //! a new override on a version bump, append to [`ENDPOINT_OVERRIDES`] or
-//! [`FIELD_PRESENCE_OVERRIDES`] — the emitters consult these at build time.
+//! [`FIELD_PRESENCE_OVERRIDES`].
 //!
 //! Extension point: when a NiFi resource needs a positive availability test
 //! but can't be satisfied by the default sentinel (e.g. `/connectors/{id}`
@@ -16,12 +16,15 @@
 //! `endpoint_availability::emit_endpoint_availability_tests` to emit a call
 //! to that helper before the request.
 
+#[cfg(test)]
 use crate::diff::VersionDiff;
-use crate::parser::{ApiSpec, HttpMethod};
+#[cfg(test)]
+use crate::parser::ApiSpec;
+use crate::parser::HttpMethod;
 
 /// Describes which endpoint(s) an override applies to.
 #[derive(Debug)]
-#[allow(dead_code)] // PathPrefix is scaffolding for future overrides.
+#[allow(dead_code)] // No override uses PathPrefix yet.
 pub enum EndpointScope {
     /// Match one specific method + path exactly.
     Exact {
@@ -60,7 +63,7 @@ pub struct FieldPresenceOverride {
 /// Phrases in field descriptions that strongly suggest the field is only
 /// populated under certain conditions. Used by the conditional-wording scan
 /// to nudge developers during version bumps.
-#[allow(dead_code)] // used by scan_* functions which are test-only today.
+#[cfg(test)]
 const CONDITIONAL_WORDING_PATTERNS: &[&str] = &[
     "will not be set",
     "may not be set",
@@ -85,7 +88,7 @@ pub const ENDPOINT_OVERRIDES: &[EndpointOverride] = &[
         },
         behavior: EndpointBehavior::SkipPositiveTest {
             reason: "{id} is a rebase-request id, not a process-group id, so the \"root\" \
-                 sentinel does not resolve — NiFi answers 404 \"Could not find a Request with \
+                 sentinel does not resolve. NiFi answers 404 \"Could not find a Request with \
                  identifier root\". The spec names it generically `id`, so is_safe_endpoint \
                  cannot tell it apart from a PG id. Needs a real rebase request fixture.",
         },
@@ -177,7 +180,7 @@ pub fn lookup_field_presence_override(
 
 /// A description-based warning flagged by [`scan_conditional_fields`].
 #[derive(Debug)]
-#[allow(dead_code)] // consumed by the conditional-wording scan tests.
+#[cfg(test)]
 pub struct ConditionalFieldWarning {
     pub type_name: String,
     pub field_name: String,
@@ -187,10 +190,9 @@ pub struct ConditionalFieldWarning {
 
 /// Walk all field descriptions in the spec and flag any whose wording suggests
 /// conditional optionality but which are not already in
-/// [`FIELD_PRESENCE_OVERRIDES`]. This scans *every* field in the spec, which
-/// is useful for unit testing the primitive but noisy for real specs — prefer
-/// [`scan_new_conditional_fields`] for version-bump gating.
-#[allow(dead_code)] // test-only primitive.
+/// [`FIELD_PRESENCE_OVERRIDES`]. For real specs use
+/// [`scan_new_conditional_fields`], which reports far fewer fields.
+#[cfg(test)]
 pub fn scan_conditional_fields(spec: &ApiSpec) -> Vec<ConditionalFieldWarning> {
     let mut out = Vec::new();
     for td in &spec.all_types {
@@ -207,13 +209,10 @@ pub fn scan_conditional_fields(spec: &ApiSpec) -> Vec<ConditionalFieldWarning> {
 /// description wording suggests conditional optionality but which are not in
 /// [`FIELD_PRESENCE_OVERRIDES`].
 ///
-/// This is the scope that matters for the field-presence emitter: it only
-/// generates positive tests for fields added in a version, so we only need to
-/// nudge developers when a new conditional field lands. On version bumps, a
-/// unit test runs this scan against the bundled specs and fails if any
-/// warning remains — prompting the developer to either add an override or
-/// confirm the field really is always-populated on the stock test flow.
-#[allow(dead_code)] // consumed by the version-bump regression test.
+/// Only added fields get a presence test. A unit test runs this scan on the
+/// bundled specs and fails on any warning. Then either add an override or check
+/// that the stock test flow really populates the field.
+#[cfg(test)]
 pub fn scan_new_conditional_fields(
     all_specs: &[(String, ApiSpec)],
     diffs: &[VersionDiff],
@@ -243,7 +242,7 @@ pub fn scan_new_conditional_fields(
     out
 }
 
-#[allow(dead_code)] // test-only helper.
+#[cfg(test)]
 fn check_field(type_name: &str, f: &crate::parser::Field) -> Option<ConditionalFieldWarning> {
     let doc = f.doc.as_ref()?;
     let lower = doc.to_lowercase();
@@ -512,7 +511,7 @@ mod tests {
 
         assert!(
             rendered.is_empty(),
-            "scan_new_conditional_fields found {} unregistered newly-added fields — add \
+            "scan_new_conditional_fields found {} unregistered newly-added fields. Add \
              an entry to FIELD_PRESENCE_OVERRIDES for each (or verify the stock test flow \
              actually populates them):\n{}",
             rendered.len(),
