@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::emit::common::{InlineEnumMode, emit_doc_comment, field_type_to_rust};
 use crate::emit::types_shared;
 use crate::parser::{ApiSpec, TypeDef, TypeKind};
-use crate::util::{escape_keyword, pascal_case};
+use crate::util::{escape_keyword, wire_to_pascal};
 
 /// Returns a list of `(filename, content)` pairs to write into `src/types/`.
 ///
@@ -81,7 +81,7 @@ fn emit_dto(t: &TypeDef) -> String {
     let mut out = String::new();
     for field in &t.fields {
         if let Some(variants) = crate::emit::common::extract_inline_enum_variants(&field.ty) {
-            let enum_name = format!("{}{}", t.name, pascal_case(&field.rust_name));
+            let enum_name = format!("{}{}", t.name, wire_to_pascal(&field.rust_name));
             out.push_str(&emit_string_enum(&enum_name, &variants));
             out.push('\n');
         }
@@ -154,7 +154,7 @@ fn emit_string_enum(name: &str, variants: &[String]) -> String {
     out.push_str("#[derive(Debug, Clone, Default, Deserialize, Serialize)]\n");
     out.push_str(&format!("pub enum {name} {{\n"));
     for (i, v) in variants.iter().enumerate() {
-        let variant = pascal_case(v);
+        let variant = wire_to_pascal(v);
         if i == 0 {
             out.push_str("    #[default]\n");
         }
@@ -169,7 +169,7 @@ fn emit_string_enum(name: &str, variants: &[String]) -> String {
     out.push_str("    pub fn as_str(&self) -> &'static str {\n");
     out.push_str("        match self {\n");
     for v in variants {
-        let variant = pascal_case(v);
+        let variant = wire_to_pascal(v);
         out.push_str(&format!("            {name}::{variant} => \"{v}\",\n"));
     }
     out.push_str("        }\n");
@@ -184,7 +184,7 @@ fn emit_standalone_string_enum(name: &str, variants: &[String]) -> String {
     out.push_str("#[derive(Debug, Clone, Deserialize, Serialize)]\n");
     out.push_str(&format!("pub enum {name} {{\n"));
     for v in variants {
-        let variant = pascal_case(v);
+        let variant = wire_to_pascal(v);
         out.push_str(&format!("    #[serde(rename = \"{v}\")]\n    {variant},\n"));
     }
     out.push_str("}\n");
@@ -194,7 +194,7 @@ fn emit_standalone_string_enum(name: &str, variants: &[String]) -> String {
     out.push_str("    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n");
     out.push_str("        let s = match self {\n");
     for v in variants {
-        let variant = pascal_case(v);
+        let variant = wire_to_pascal(v);
         out.push_str(&format!("            {name}::{variant} => \"{v}\",\n"));
     }
     out.push_str("        };\n");

@@ -41,6 +41,8 @@ pub mod plan;
 #[doc(hidden)]
 pub mod repo;
 #[doc(hidden)]
+pub mod spec_set;
+#[doc(hidden)]
 pub mod util;
 
 // ── Backward-compatible flat re-exports ──
@@ -61,7 +63,7 @@ pub use emit::{
 #[doc(hidden)]
 pub use diff::{
     EndpointChanges, EndpointDiff, EndpointSummary, FieldChange, ParamChange, TypeChanges,
-    TypesDiff, VersionDiff, compute_diff,
+    TypesDiff, VersionDiff, compute_diff, diff_consecutive,
 };
 
 #[doc(hidden)]

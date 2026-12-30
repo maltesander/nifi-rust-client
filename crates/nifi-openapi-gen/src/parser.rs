@@ -2,6 +2,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 pub use crate::content_type::RequestBodyKind;
+use crate::util::{camel_to_snake, capitalize_first};
 
 #[derive(Debug, Clone)]
 pub struct ApiSpec {
@@ -322,7 +323,7 @@ fn parse_type_def(name: &str, schema: &Value) -> Option<TypeDef> {
         let (prop_name, prop_val) = props.iter().next().unwrap();
         if let Some(ref_name) = extract_ref(prop_val) {
             let inner = spec_name_to_rust(&ref_name);
-            let field = prop_name_to_rust(prop_name);
+            let field = camel_to_snake(prop_name);
             return Some(TypeDef {
                 name: rust_name,
                 kind: TypeKind::Entity { field, inner },
@@ -349,7 +350,7 @@ fn parse_type_def(name: &str, schema: &Value) -> Option<TypeDef> {
                 FieldType::Opt(Box::new(base_ty))
             };
             Field {
-                rust_name: prop_name_to_rust(prop_name),
+                rust_name: camel_to_snake(prop_name),
                 serde_name: prop_name.clone(),
                 ty,
                 doc: prop_val
@@ -459,18 +460,6 @@ fn spec_name_to_rust(name: &str) -> String {
     }
 }
 
-/// Convert camelCase property name to snake_case.
-fn prop_name_to_rust(name: &str) -> String {
-    let mut out = String::new();
-    for (i, ch) in name.chars().enumerate() {
-        if ch.is_uppercase() && i > 0 {
-            out.push('_');
-        }
-        out.push(ch.to_ascii_lowercase());
-    }
-    out
-}
-
 /// Returns the first non-param path segment after the first `{param}`, or None.
 /// "/controller-services/{id}/config/analysis"   → Some("config")
 /// "/controller-services/{id}"                   → None
@@ -488,16 +477,6 @@ fn sub_group_segment(path: &str) -> Option<&str> {
         }
     }
     None
-}
-
-/// Capitalise the first character of a camelCase param name to produce PascalCase.
-/// "parameterContextHandlingStrategy" → "ParameterContextHandlingStrategy"
-fn pascal_case_param(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        None => String::new(),
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-    }
 }
 
 /// NiFi's Java wrapper classes for params. The spec describes each one as an
@@ -608,7 +587,7 @@ fn parse_tags(spec: &Value, all_types: &[TypeDef]) -> Vec<TagGroup> {
 
             let operation_id = op["operationId"].as_str().unwrap_or("unknown");
             let stripped = strip_trailing_numeric_suffix(operation_id);
-            let fn_name = operation_id_to_fn_name(stripped);
+            let fn_name = camel_to_snake(stripped);
             let raw_operation_id = operation_id.to_string();
             let doc = op.get("summary").and_then(|s| s.as_str()).map(String::from);
             let description = op
@@ -627,7 +606,7 @@ fn parse_tags(spec: &Value, all_types: &[TypeDef]) -> Vec<TagGroup> {
                     expect_string_schema(p, "path_param_type", &pointer);
                     let multi_segment = path_param_is_multi_segment(p, raw);
                     Some(PathParam {
-                        name: prop_name_to_rust(&raw.replace('-', "_")),
+                        name: camel_to_snake(raw),
                         doc: p
                             .get("description")
                             .and_then(|d| d.as_str())
@@ -644,7 +623,7 @@ fn parse_tags(spec: &Value, all_types: &[TypeDef]) -> Vec<TagGroup> {
                 .filter(|p| p.get("in").and_then(|i| i.as_str()) == Some("query"))
                 .filter_map(|p| {
                     let name = p.get("name").and_then(|n| n.as_str())?;
-                    let rust_name = prop_name_to_rust(&name.replace('-', "_"));
+                    let rust_name = camel_to_snake(name);
                     let required = p.get("required").and_then(|r| r.as_bool()).unwrap_or(false);
                     // Schema may be at p["schema"] (OpenAPI 3) or p itself (OpenAPI 2)
                     let schema = p.get("schema").unwrap_or(p);
@@ -658,7 +637,7 @@ fn parse_tags(spec: &Value, all_types: &[TypeDef]) -> Vec<TagGroup> {
                         });
 
                     let (ty, enum_type_name) = if let Some(variants) = enum_variants {
-                        let type_name = pascal_case_param(name);
+                        let type_name = capitalize_first(name);
                         (QueryParamType::Enum(variants), Some(type_name))
                     } else {
                         let scalar = match schema.get("type").and_then(|t| t.as_str()) {
@@ -732,7 +711,7 @@ fn parse_tags(spec: &Value, all_types: &[TypeDef]) -> Vec<TagGroup> {
                     let required = p.get("required").and_then(|r| r.as_bool()).unwrap_or(false);
                     Some(HeaderParam {
                         name: raw.to_string(),
-                        rust_name: prop_name_to_rust(&raw.replace('-', "_")),
+                        rust_name: camel_to_snake(raw),
                         required,
                         doc: p
                             .get("description")
@@ -801,7 +780,7 @@ fn parse_tags(spec: &Value, all_types: &[TypeDef]) -> Vec<TagGroup> {
                                             };
                                             MultipartField {
                                                 name: name.clone(),
-                                                rust_name: prop_name_to_rust(name),
+                                                rust_name: camel_to_snake(name),
                                                 ty,
                                                 required: required.contains(name),
                                                 doc: prop
@@ -1050,17 +1029,6 @@ fn validate_tag_identifier(tag: &str) {
             );
         }
     }
-}
-
-fn operation_id_to_fn_name(id: &str) -> String {
-    let mut out = String::new();
-    for (i, ch) in id.chars().enumerate() {
-        if ch.is_uppercase() && i > 0 {
-            out.push('_');
-        }
-        out.push(ch.to_ascii_lowercase());
-    }
-    out
 }
 
 /// Strips a single trailing `_N` suffix (where N is a decimal integer) from

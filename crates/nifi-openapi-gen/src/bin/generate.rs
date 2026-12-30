@@ -23,10 +23,11 @@ use nifi_openapi_gen::repo::{
     emit_cargo_features_client, emit_cargo_features_tests, emit_docker_compose_default,
     emit_fn_names_goldens, emit_lib_rs_feature_flags,
 };
+use nifi_openapi_gen::spec_set::load_specs;
 use nifi_openapi_gen::util::discover_spec_versions;
 use nifi_openapi_gen::{
-    ApiSpec, VersionDiff, collect_endpoint_metadata, collect_enum_metadata,
-    collect_query_param_metadata, compute_diff, load, tested_type_names,
+    collect_endpoint_metadata, collect_enum_metadata, collect_query_param_metadata,
+    diff_consecutive, tested_type_names,
 };
 
 /// Extract major.minor version shorthand from Cargo.toml content.
@@ -58,26 +59,9 @@ fn main() {
     // Load all specs for repo maintenance.
     let latest_version = all_spec_versions.last().cloned().unwrap_or_default();
     let version_strs: Vec<&str> = all_spec_versions.iter().map(String::as_str).collect();
-    let mut all_parsed: Vec<(String, ApiSpec)> = all_spec_versions
-        .iter()
-        .map(|v| {
-            let path = specs_dir.join(v).join("nifi-api.json");
-            let spec = load(path.to_str().expect("UTF-8 path"));
-            (v.clone(), spec)
-        })
-        .collect();
+    let all_parsed = load_specs(&specs_dir, &all_spec_versions);
 
-    // Apply naming overrides + per-version same-tag collision check.
-    for (version, spec) in &mut all_parsed {
-        nifi_openapi_gen::naming::apply_overrides_and_check_single(spec, version);
-    }
-    // Cross-version drift check.
-    nifi_openapi_gen::naming::check_drift(&all_parsed);
-
-    // Canonicalize all specs and run the non-additive-change detector.
-    // Panics with an actionable message if a newer spec breaks the
-    // monotonic-additive assumption that canonical superset codegen
-    // relies on.
+    // Panics if a spec removes or changes something that an older one declares.
     let overrides = NonAdditiveOverrides::approved();
     for entry in overrides.iter() {
         eprintln!("accepted non-additive change: {entry} ({})", entry.reason());
@@ -160,13 +144,7 @@ fn main() {
     edits.extend(emit_lib_rs_feature_flags(&layout, &version_strs));
 
     // Integration coverage section
-    let diffs: Vec<VersionDiff> = (1..all_parsed.len())
-        .map(|i| {
-            let (from_ver, from_spec) = &all_parsed[i - 1];
-            let (to_ver, to_spec) = &all_parsed[i];
-            compute_diff(from_spec, to_spec, from_ver, to_ver)
-        })
-        .collect();
+    let diffs = diff_consecutive(&all_parsed);
 
     let tested_endpoints = collect_endpoint_metadata(&all_parsed, &diffs);
     let tested_enum_values = collect_enum_metadata(&all_parsed, &diffs);

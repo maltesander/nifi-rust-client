@@ -12,7 +12,7 @@ use crate::canonical::VersionSet;
 use crate::parser::{
     Endpoint, HttpMethod, MultipartField, MultipartFieldType, PathParam, QueryParam,
 };
-use crate::util::escape_keyword;
+use crate::util::{camel_to_snake, escape_keyword};
 
 /// Rust type for a multipart field in a generated method signature.
 fn multipart_field_rust_type(ty: MultipartFieldType) -> &'static str {
@@ -144,7 +144,7 @@ fn emit_method_variant(ep: &Endpoint, mode: &EmitMode<'_>, stream: bool, out: &m
         }
         out.push_str(&format!(
             "    ///\n    /// Calls `{} /nifi-api{}`.\n",
-            method_str(&ep.method),
+            ep.method.as_str(),
             ep.path
         ));
         emit_param_docs(out, ep);
@@ -340,7 +340,7 @@ fn normalize_path_for_format(path: &str) -> String {
             }
             '}' if in_brace => {
                 in_brace = false;
-                let normalized = camel_hyphen_to_snake(&brace_content);
+                let normalized = camel_to_snake(&brace_content);
                 result.push('{');
                 result.push_str(&normalized);
                 result.push('}');
@@ -350,18 +350,6 @@ fn normalize_path_for_format(path: &str) -> String {
         }
     }
     result
-}
-
-fn camel_hyphen_to_snake(s: &str) -> String {
-    let hyphen_to_underscore = s.replace('-', "_");
-    let mut out = String::new();
-    for (i, ch) in hyphen_to_underscore.chars().enumerate() {
-        if ch.is_uppercase() && i > 0 {
-            out.push('_');
-        }
-        out.push(ch.to_ascii_lowercase());
-    }
-    out
 }
 
 fn query_param_rust_type_static(qp: &QueryParam) -> String {
@@ -821,15 +809,6 @@ fn emit_guard(
         supported.join(", "),
     ));
     out.push_str(&format!("{indent}}}\n"));
-}
-
-fn method_str(m: &HttpMethod) -> &'static str {
-    match m {
-        HttpMethod::Get => "GET",
-        HttpMethod::Post => "POST",
-        HttpMethod::Put => "PUT",
-        HttpMethod::Delete => "DELETE",
-    }
 }
 
 #[cfg(test)]

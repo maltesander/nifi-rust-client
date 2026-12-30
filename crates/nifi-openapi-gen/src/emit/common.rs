@@ -1,6 +1,6 @@
 use crate::content_type::ResponseBodyKind;
 use crate::parser::{Endpoint, FieldType};
-use crate::util::pascal_case;
+use crate::util::wire_to_pascal;
 
 /// Rust return type for an endpoint, based on its `response_kind`.
 ///
@@ -125,7 +125,7 @@ pub(crate) fn field_type_to_rust(
                 struct_name,
                 field_name,
             } => {
-                format!("{}{}", struct_name, pascal_case(field_name))
+                format!("{}{}", struct_name, wire_to_pascal(field_name))
             }
             InlineEnumMode::AsString => "String".into(),
         },

@@ -1,38 +1,13 @@
-use std::path::Path;
-
 fn load_all_specs() -> Vec<(String, nifi_openapi_gen::ApiSpec)> {
-    let codegen_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let specs_dir = codegen_dir.join("specs");
+    let specs_dir = nifi_openapi_gen::specs_dir();
     let versions = nifi_openapi_gen::util::discover_spec_versions(&specs_dir);
-    versions
-        .into_iter()
-        .map(|v| {
-            let path = specs_dir.join(&v).join("nifi-api.json");
-            let spec = nifi_openapi_gen::load(path.to_str().unwrap());
-            (v, spec)
-        })
-        .collect()
-}
-
-fn compute_diffs(
-    all_specs: &[(String, nifi_openapi_gen::ApiSpec)],
-) -> Vec<nifi_openapi_gen::VersionDiff> {
-    (1..all_specs.len())
-        .map(|i| {
-            let (from_ver, from_spec) = &all_specs[i - 1];
-            let (to_ver, to_spec) = &all_specs[i];
-            nifi_openapi_gen::compute_diff(from_spec, to_spec, from_ver, to_ver)
-        })
-        .collect()
+    nifi_openapi_gen::spec_set::load_specs(&specs_dir, &versions)
 }
 
 #[test]
 fn enum_coverage_contains_version_info_test() {
     let all_specs = load_all_specs();
-    if all_specs.len() < 2 {
-        return;
-    }
-    let diffs = compute_diffs(&all_specs);
+    let diffs = nifi_openapi_gen::diff_consecutive(&all_specs);
     let (output, tested_enums) = nifi_openapi_gen::emit_enum_coverage_tests(&all_specs, &diffs);
 
     assert!(
@@ -51,36 +26,26 @@ fn enum_coverage_contains_version_info_test() {
         output.contains("cfg(feature"),
         "should have feature-gated tests"
     );
-    // Phase 4b: canonical superset unions all enum variants and sends them
-    // to the server as-is; there is no client-side UnsupportedEnumVariant
-    // check on outbound query params anymore. Only positive acceptance
-    // tests are emitted.
+    // The client sends every variant as it is, so there is nothing to reject.
     assert!(
         output.contains("_accepted"),
         "should emit positive acceptance tests"
     );
     assert!(
         !output.contains("UnsupportedEnumVariant"),
-        "should not emit UnsupportedEnumVariant outbound tests post-phase-4b"
+        "should not emit UnsupportedEnumVariant tests"
     );
 }
 
 #[test]
 fn field_presence_output_is_valid() {
     let all_specs = load_all_specs();
-    if all_specs.len() < 2 {
-        return;
-    }
-    let diffs = compute_diffs(&all_specs);
+    let diffs = nifi_openapi_gen::diff_consecutive(&all_specs);
     let output = nifi_openapi_gen::emit_field_presence_tests(&all_specs, &diffs);
 
     assert!(
         !output.is_empty(),
         "TESTABLE_TYPES has entries, so output should not be empty"
-    );
-    assert!(
-        output.contains("#![cfg(feature = \"dynamic\")]"),
-        "should have dynamic feature gate"
     );
     assert!(
         output.contains("cfg(feature"),
@@ -112,10 +77,7 @@ fn tested_type_names_matches_testable_types() {
 #[test]
 fn endpoint_availability_contains_added_endpoints() {
     let all_specs = load_all_specs();
-    if all_specs.len() < 2 {
-        return;
-    }
-    let diffs = compute_diffs(&all_specs);
+    let diffs = nifi_openapi_gen::diff_consecutive(&all_specs);
     let (output, tested_endpoints) =
         nifi_openapi_gen::emit_endpoint_availability_tests(&all_specs, &diffs);
 
@@ -140,10 +102,7 @@ fn endpoint_availability_contains_added_endpoints() {
 #[test]
 fn query_param_coverage_contains_flow_metrics_strategy() {
     let all_specs = load_all_specs();
-    if all_specs.len() < 2 {
-        return;
-    }
-    let diffs = compute_diffs(&all_specs);
+    let diffs = nifi_openapi_gen::diff_consecutive(&all_specs);
     let (output, tested_params) =
         nifi_openapi_gen::emit_query_param_coverage_tests(&all_specs, &diffs);
 
@@ -159,26 +118,16 @@ fn query_param_coverage_contains_flow_metrics_strategy() {
         output.contains("cfg(feature"),
         "should have feature-gated tests"
     );
-    // Phase 4b canonical runtime returns UnsupportedQueryParam when a
-    // non-None query param value is passed on a version that does not
-    // support it (design §7.3 "silent-when-None / error-when-set").
     assert!(
         output.contains("UnsupportedQueryParam"),
         "should assert UnsupportedQueryParam on older versions"
-    );
-    assert!(
-        !output.contains("silently skipped"),
-        "should not claim query params are silently skipped (that was pre-phase-4b behavior)"
     );
 }
 
 #[test]
 fn integration_coverage_content_not_empty() {
     let all_specs = load_all_specs();
-    if all_specs.len() < 2 {
-        return;
-    }
-    let diffs = compute_diffs(&all_specs);
+    let diffs = nifi_openapi_gen::diff_consecutive(&all_specs);
     let tested_types = nifi_openapi_gen::tested_type_names();
     let (_, tested_endpoints) =
         nifi_openapi_gen::emit_endpoint_availability_tests(&all_specs, &diffs);

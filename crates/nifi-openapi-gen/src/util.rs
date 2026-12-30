@@ -30,33 +30,36 @@ pub(crate) fn escape_keyword(name: &str) -> String {
     }
 }
 
-/// Convert snake_case to PascalCase.
-pub(crate) fn pascal_case(s: &str) -> String {
-    s.split('_')
-        .map(|part| {
-            let mut c = part.chars();
-            match c.next() {
-                None => String::new(),
-                Some(f) => f.to_uppercase().collect::<String>() + &c.as_str().to_lowercase(),
-            }
-        })
-        .collect()
+/// Convert camelCase or hyphenated names to snake_case.
+/// `"eventTimestamp"` and `"event-timestamp"` both become `"event_timestamp"`.
+pub(crate) fn camel_to_snake(name: &str) -> String {
+    let mut out = String::new();
+    for (i, ch) in name.chars().enumerate() {
+        if ch == '-' {
+            out.push('_');
+            continue;
+        }
+        if ch.is_uppercase() && i > 0 {
+            out.push('_');
+        }
+        out.push(ch.to_ascii_lowercase());
+    }
+    out
 }
 
-/// Convert SCREAMING_SNAKE_CASE to PascalCase.
+/// Capitalize the first character and keep the rest.
+pub(crate) fn capitalize_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+    }
+}
+
+/// Convert snake_case or SCREAMING_SNAKE_CASE to PascalCase.
 pub(crate) fn wire_to_pascal(wire: &str) -> String {
     wire.split('_')
-        .map(|word| {
-            let mut chars = word.chars();
-            match chars.next() {
-                None => String::new(),
-                Some(c) => {
-                    let mut s = c.to_uppercase().to_string();
-                    s.extend(chars.map(|ch| ch.to_ascii_lowercase()));
-                    s
-                }
-            }
-        })
+        .map(|word| capitalize_first(&word.to_lowercase()))
         .collect()
 }
 
@@ -136,44 +139,28 @@ pub(crate) fn replace_between_markers(
 mod tests {
     use super::*;
 
-    // --- pascal_case ---
+    // --- camel_to_snake, capitalize_first ---
 
     #[test]
-    fn pascal_case_simple() {
-        assert_eq!(pascal_case("hello_world"), "HelloWorld");
+    fn camel_to_snake_handles_camel_case_and_hyphens() {
+        assert_eq!(camel_to_snake("eventTimestamp"), "event_timestamp");
+        assert_eq!(camel_to_snake("drop-request-id"), "drop_request_id");
+        assert_eq!(camel_to_snake("ProcessorName"), "processor_name");
+        assert_eq!(camel_to_snake("id"), "id");
     }
 
     #[test]
-    fn pascal_case_single_word() {
-        assert_eq!(pascal_case("hello"), "Hello");
-    }
-
-    #[test]
-    fn pascal_case_already_pascal() {
-        assert_eq!(pascal_case("Hello"), "Hello");
-    }
-
-    #[test]
-    fn pascal_case_multiple_underscores() {
-        assert_eq!(pascal_case("one_two_three_four"), "OneTwoThreeFour");
-    }
-
-    #[test]
-    fn pascal_case_empty() {
-        assert_eq!(pascal_case(""), "");
-    }
-
-    #[test]
-    fn pascal_case_trailing_underscore() {
-        assert_eq!(pascal_case("hello_"), "Hello");
-    }
-
-    #[test]
-    fn pascal_case_upper_input() {
-        assert_eq!(pascal_case("HELLO_WORLD"), "HelloWorld");
+    fn capitalize_first_keeps_the_rest() {
+        assert_eq!(capitalize_first("includedRegistries"), "IncludedRegistries");
+        assert_eq!(capitalize_first(""), "");
     }
 
     // --- wire_to_pascal ---
+
+    #[test]
+    fn wire_to_pascal_trailing_underscore() {
+        assert_eq!(wire_to_pascal("hello_"), "Hello");
+    }
 
     #[test]
     fn wire_to_pascal_screaming_snake() {

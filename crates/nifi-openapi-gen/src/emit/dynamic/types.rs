@@ -461,8 +461,11 @@ fn merge_all_types(
                         else {
                             continue;
                         };
-                        let helper_name =
-                            format!("{}{}", td.name, crate::util::pascal_case(&field.rust_name));
+                        let helper_name = format!(
+                            "{}{}",
+                            td.name,
+                            crate::util::wire_to_pascal(&field.rust_name)
+                        );
                         let owner_tag = match type_to_tags.get(&td.name) {
                             Some(tags) if tags.len() == 1 => {
                                 Some(tags.iter().next().unwrap().clone())

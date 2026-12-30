@@ -163,6 +163,19 @@ pub fn compute_diff(from: &ApiSpec, to: &ApiSpec, from_ver: &str, to_ver: &str) 
     }
 }
 
+/// Diff each version against the one before it.
+pub fn diff_consecutive(specs: &[(String, ApiSpec)]) -> Vec<VersionDiff> {
+    specs
+        .windows(2)
+        .map(|pair| {
+            let [(from_ver, from), (to_ver, to)] = pair else {
+                unreachable!("windows(2) yields pairs");
+            };
+            compute_diff(from, to, from_ver, to_ver)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
