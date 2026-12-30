@@ -38,7 +38,7 @@ pub async fn export(
         if include_component_state {
             query.push(("includeComponentState", "true".to_string()));
         }
-        let url = dry_run::format_url(ctx.base_url, &path, &query);
+        let url = dry_run::format_url(ctx.base_url, &path, &query)?;
         preview("GET", &url, None)?;
         return Ok(CliOutput::Empty);
     }
@@ -88,7 +88,7 @@ pub async fn import(
             "/process-groups/{}/process-groups/upload",
             dry_run::encode_segment(parent_pg_id)
         );
-        let url = dry_run::format_url(ctx.base_url, &path, &[]);
+        let url = dry_run::format_url(ctx.base_url, &path, &[])?;
         // A full snapshot can be megabytes; summarise the multipart parts
         // rather than dumping the whole body.
         let summary = json!({
@@ -229,7 +229,7 @@ fn preview_replace(
     let set_state = |state: &str| {
         preview(
             "PUT",
-            &url(format!("/flow/process-groups/{id}")),
+            &url(format!("/flow/process-groups/{id}"))?,
             Some(&json!({ "id": pg_id, "state": state })),
         )
     };
@@ -239,11 +239,11 @@ fn preview_replace(
         eprintln!("  + would then wait for process group '{pg_id}' state=STOPPED");
     }
     // The GET shows where the revision comes from.
-    preview("GET", &url(format!("/process-groups/{id}")), None)?;
+    preview("GET", &url(format!("/process-groups/{id}"))?, None)?;
     // Name the snapshot file instead of printing its content.
     preview(
         "PUT",
-        &url(format!("/process-groups/{id}/flow-contents")),
+        &url(format!("/process-groups/{id}/flow-contents"))?,
         Some(&json!({
             "disconnectedNodeAcknowledged": false,
             "processGroupRevision": { "version": "<fetched from GET above>" },

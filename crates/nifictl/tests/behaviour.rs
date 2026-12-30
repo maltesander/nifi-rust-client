@@ -1094,6 +1094,52 @@ fn dry_run_shows_percent_encoded_paths() {
     );
 }
 
+/// The URL of a dry run is the one that a real call uses.
+#[tokio::test]
+async fn dry_run_shows_the_url_of_the_real_request() {
+    let server = nifi().await;
+    let id = "a;b/c %?#\\é";
+    let args = ["processors", "get-processor", id];
+    with_token(&server, &args).output().unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let sent = requests.last().unwrap().url.path().to_string();
+    assert!(sent.contains("a%3Bb"), "{sent}");
+
+    let output = with_token(&server, &[&["--dry-run"], &args[..]].concat())
+        .output()
+        .unwrap();
+    let shown = stdout(&output);
+    assert!(
+        shown.contains(&format!("{sent}\n")),
+        "{sent} is not in {shown}"
+    );
+}
+
+/// A real call refuses such an ID, because it would change the path.
+#[test]
+fn dry_run_refuses_dot_segments() {
+    for args in [
+        &["processors", "get-processor", ".."][..],
+        &[
+            "policies",
+            "get-access-policy-for-resource",
+            "read",
+            "a/../b",
+        ],
+        &["ops", "stop-pg", ".."],
+        &["flow", "export", "."],
+        &["flow", "replace", "..", "Cargo.toml"],
+    ] {
+        let output = nifictl()
+            .args(["--url", "http://n", "--dry-run"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    }
+}
+
 #[test]
 fn dry_run_fills_in_camel_case_path_parameters() {
     let output = nifictl()

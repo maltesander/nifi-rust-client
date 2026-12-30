@@ -8,6 +8,8 @@ use std::io::{self, Write};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use serde_json::Value;
 
+use crate::error::CliError;
+
 /// Flags resolved once per CLI invocation and threaded through dispatch.
 #[derive(Debug, Clone, Copy)]
 pub struct CliCtx<'a> {
@@ -25,6 +27,7 @@ const PATH_SEGMENT: &AsciiSet = &CONTROLS
     .add(b'#')
     .add(b'%')
     .add(b'/')
+    .add(b';')
     .add(b'<')
     .add(b'>')
     .add(b'?')
@@ -49,7 +52,18 @@ pub fn encode_multi_segment(value: &str) -> String {
 /// `path` is the endpoint path with encoded path params already substituted
 /// (e.g. `"/flow/process-groups/abc-123"`). Appends `/nifi-api` and
 /// joins any non-empty query.
-pub fn format_url(base_url: &str, path: &str, query: &[(&str, String)]) -> String {
+///
+/// Fails for a `.` or `..` segment, as the real request does.
+pub fn format_url(
+    base_url: &str,
+    path: &str,
+    query: &[(&str, String)],
+) -> Result<String, CliError> {
+    if path.split('/').any(|segment| matches!(segment, "." | "..")) {
+        return Err(CliError::User(format!(
+            "path parameters must not be `.` or `..`: {path}"
+        )));
+    }
     let base = base_url.trim_end_matches('/');
     let mut url = format!("{base}/nifi-api{path}");
     if !query.is_empty() {
@@ -60,7 +74,7 @@ pub fn format_url(base_url: &str, path: &str, query: &[(&str, String)]) -> Strin
             .collect();
         url.push_str(&encoded.join("&"));
     }
-    url
+    Ok(url)
 }
 
 /// Print a "DRY RUN, would send:" block to `writer`.
@@ -86,6 +100,7 @@ pub fn print(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -98,7 +113,7 @@ mod tests {
 
     #[test]
     fn format_url_no_query() {
-        let url = format_url("https://nifi:8443", "/flow/process-groups/abc-123", &[]);
+        let url = format_url("https://nifi:8443", "/flow/process-groups/abc-123", &[]).unwrap();
         assert_eq!(
             url,
             "https://nifi:8443/nifi-api/flow/process-groups/abc-123"
@@ -107,7 +122,7 @@ mod tests {
 
     #[test]
     fn format_url_strips_trailing_slash() {
-        let url = format_url("https://nifi:8443/", "/flow/about", &[]);
+        let url = format_url("https://nifi:8443/", "/flow/about", &[]).unwrap();
         assert_eq!(url, "https://nifi:8443/nifi-api/flow/about");
     }
 
@@ -119,7 +134,7 @@ mod tests {
             &[("offset", "0".to_string()), ("count", "50".to_string())],
         );
         assert_eq!(
-            url,
+            url.unwrap(),
             "https://nifi:8443/nifi-api/flow/history?offset=0&count=50"
         );
     }
@@ -127,7 +142,7 @@ mod tests {
     #[test]
     fn format_url_url_encodes_query_values() {
         let url = format_url("https://nifi:8443", "/foo", &[("q", "a b&c".to_string())]);
-        assert_eq!(url, "https://nifi:8443/nifi-api/foo?q=a%20b%26c");
+        assert_eq!(url.unwrap(), "https://nifi:8443/nifi-api/foo?q=a%20b%26c");
     }
 
     #[test]

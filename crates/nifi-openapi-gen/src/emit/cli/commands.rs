@@ -302,7 +302,7 @@ fn emit_handler(out: &mut String, tag: &TagGroup, cmd: &CommandEntry<'_>) {
         HttpMethod::Delete => "DELETE",
     };
     out.push_str("    if ctx.dry_run {\n");
-    out.push_str("        let url = crate::dry_run::format_url(ctx.base_url, &substituted_path, &query_pairs);\n");
+    out.push_str("        let url = crate::dry_run::format_url(ctx.base_url, &substituted_path, &query_pairs)?;\n");
     if ep.request_type.is_some() && (ep.method == HttpMethod::Post || ep.method == HttpMethod::Put)
     {
         out.push_str(&format!(

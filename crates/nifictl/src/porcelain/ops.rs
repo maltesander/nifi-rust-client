@@ -64,7 +64,7 @@ pub async fn run(
         ) {
             path.push_str("/controller-services");
         }
-        let url = dry_run::format_url(ctx.base_url, &path, &[]);
+        let url = dry_run::format_url(ctx.base_url, &path, &[])?;
         let body = json!({ "id": pg_id, "state": state });
         dry_run::print(&mut std::io::stdout(), "PUT", &url, Some(&body))?;
         return Ok(CliOutput::Empty);
