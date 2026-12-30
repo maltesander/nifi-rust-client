@@ -1,4 +1,4 @@
-use nifi_openapi_gen::parser::{self, FieldType, QueryParamType, TypeKind, load};
+use nifi_openapi_gen::parser::{self, ApiSpec, FieldType, QueryParamType, TypeKind, load};
 
 fn fixture(name: &str) -> String {
     format!("{}/tests/fixtures/{}", env!("CARGO_MANIFEST_DIR"), name)
@@ -499,4 +499,104 @@ fn multi_segment_path_param_flagged_from_pattern() {
     assert!(!action.multi_segment, "action must not be multi-segment");
     // `pattern: ".+"` permits slashes → multi-segment.
     assert!(resource.multi_segment, "resource must be multi-segment");
+}
+
+/// Load a spec with one `GET /foo` operation, built from the given parts.
+fn load_inline(path_item: serde_json::Value, schemas: serde_json::Value) -> ApiSpec {
+    let spec = serde_json::json!({
+        "openapi": "3.0.1",
+        "paths": { "/foo": path_item },
+        "components": { "schemas": schemas }
+    });
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), spec.to_string()).unwrap();
+    load(file.path().to_str().unwrap())
+}
+
+fn get_with_param(location: &str, schema: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "get": {
+        "tags": ["Flow"],
+        "operationId": "getFoo",
+        "parameters": [{ "name": "bar", "in": location, "schema": schema }],
+        "responses": { "200": { "description": "ok" } }
+    }})
+}
+
+/// NiFi describes some params with a wrapper class. They are plain strings.
+#[test]
+fn known_param_wrappers_are_strings() {
+    let schema = serde_json::json!({ "$ref": "#/components/schemas/LongParameter" });
+    let spec = load_inline(get_with_param("query", schema), serde_json::json!({}));
+    let param = &spec.tags[0].endpoints[0].query_params[0];
+    assert_eq!(param.ty, QueryParamType::Str);
+}
+
+#[test]
+fn unknown_param_schemas_panic() {
+    let unknown_ref = serde_json::json!({ "$ref": "#/components/schemas/NewParameter" });
+    let no_type = serde_json::json!({});
+    for location in ["query", "path", "header"] {
+        for schema in [&unknown_ref, &no_type] {
+            let item = get_with_param(location, schema.clone());
+            let message = panic_message(|| load_inline(item, serde_json::json!({})));
+            assert!(
+                message.contains("/paths/foo/get/parameters/bar"),
+                "{location} {schema}: {message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn path_level_parameters_and_refs_panic() {
+    for key in ["parameters", "$ref"] {
+        let mut item = get_with_param("query", serde_json::json!({ "type": "string" }));
+        item[key] = serde_json::json!([]);
+        let message = panic_message(|| load_inline(item, serde_json::json!({})));
+        assert!(message.contains(&format!("/paths/foo/{key}")), "{message}");
+    }
+}
+
+#[test]
+fn schemas_without_properties_must_be_plain_objects() {
+    let item = || get_with_param("query", serde_json::json!({ "type": "string" }));
+    let empty = serde_json::json!({ "Empty": { "type": "object", "description": "d" } });
+    assert_eq!(load_inline(item(), empty).all_types.len(), 1);
+
+    for schema in [
+        serde_json::json!({}),
+        serde_json::json!({ "allOf": [] }),
+        serde_json::json!({ "type": "object", "additionalProperties": { "type": "string" } }),
+        serde_json::json!({ "type": "object", "oneOf": [] }),
+    ] {
+        let schemas = serde_json::json!({ "Weird": schema });
+        let message = panic_message(|| load_inline(item(), schemas));
+        assert!(message.contains("/components/schemas/Weird"), "{message}");
+    }
+}
+
+#[test]
+fn unknown_multipart_field_types_panic() {
+    let item = serde_json::json!({ "post": {
+        "tags": ["Flow"],
+        "operationId": "upload",
+        "requestBody": { "content": { "multipart/form-data": { "schema": {
+            "type": "object",
+            "properties": { "file": { "type": "object" }, "count": { "type": "integer" } }
+        }}}},
+        "responses": { "200": { "description": "ok" } }
+    }});
+    let message = panic_message(|| load_inline(item, serde_json::json!({})));
+    assert!(
+        message.contains("/paths/foo/post/requestBody/count"),
+        "{message}"
+    );
+}
+
+fn panic_message(f: impl FnOnce() -> ApiSpec) -> String {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    *result
+        .expect_err("must panic")
+        .downcast::<String>()
+        .expect("panic message is a String")
 }

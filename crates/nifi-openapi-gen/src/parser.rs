@@ -276,15 +276,26 @@ fn parse_type_def(name: &str, schema: &Value) -> Option<TypeDef> {
     let props = match schema.get("properties").and_then(|p| p.as_object()) {
         Some(p) => p,
         None => {
-            // Skip non-object schemas (string enums, arrays, etc. at top level)
-            if schema
-                .get("type")
-                .and_then(|t| t.as_str())
-                .is_some_and(|t| t != "object")
-            {
-                return None;
+            match schema.get("type").and_then(|t| t.as_str()) {
+                Some("object") => {}
+                // Top-level enums, arrays and scalars have no struct.
+                Some(_) => return None,
+                None => crate::parser_strict::panic_unknown(
+                    "schema",
+                    &format!("/components/schemas/{name}"),
+                    "no \"type\" and no \"properties\"",
+                ),
             }
-            // Generate empty struct for object schemas without properties
+            // An empty struct is only right if nothing else describes the content.
+            const DESCRIBING_KEYS: [&str; 5] =
+                ["additionalProperties", "allOf", "anyOf", "oneOf", "$ref"];
+            if let Some(key) = DESCRIBING_KEYS.iter().find(|k| schema.get(**k).is_some()) {
+                crate::parser_strict::panic_unknown(
+                    "schema",
+                    &format!("/components/schemas/{name}"),
+                    &format!("object without \"properties\" but with {key:?}"),
+                );
+            }
             return Some(TypeDef {
                 name: rust_name,
                 kind: TypeKind::Dto,
@@ -489,6 +500,38 @@ fn pascal_case_param(s: &str) -> String {
     }
 }
 
+/// NiFi's Java wrapper classes for params. The spec describes each one as an
+/// object, but on the wire the value is a plain string.
+const STRING_PARAM_WRAPPERS: [&str; 5] = [
+    "BulletinBoardPatternParameter",
+    "ClientIdParameter",
+    "DateTimeParameter",
+    "IntegerParameter",
+    "LongParameter",
+];
+
+/// Panic unless the param is a string or one of [`STRING_PARAM_WRAPPERS`].
+fn expect_string_schema(param: &Value, kind: &str, json_pointer: &str) {
+    // The schema is at `schema` in OpenAPI 3 and inline in OpenAPI 2.
+    let schema = param.get("schema").unwrap_or(param);
+    let ty = schema.get("type").and_then(|t| t.as_str());
+    if ty == Some("string") {
+        return;
+    }
+    let reference = extract_ref(schema);
+    if reference
+        .as_deref()
+        .is_some_and(|name| STRING_PARAM_WRAPPERS.contains(&name))
+    {
+        return;
+    }
+    crate::parser_strict::panic_unknown(
+        kind,
+        json_pointer,
+        &format!("type={ty:?}, $ref={reference:?}"),
+    );
+}
+
 /// Decide whether a path param is a *multi-segment* value — one that
 /// legitimately contains `/` separators and must therefore NOT have its
 /// slashes percent-encoded (e.g. NiFi's `/policies/{action}/{resource}`,
@@ -536,18 +579,21 @@ fn parse_tags(
             None => continue,
         };
         for (http_method, op) in methods {
-            // HTTP methods we recognize. Path-item field names like "parameters"
-            // or "summary" are skipped explicitly. Any other method (HEAD, PATCH,
-            // OPTIONS, TRACE, ...) panics with parser_strict so the maintainer
-            // has to add a parser arm + an HTTP helper to client.rs rather than
-            // silently emitting incorrect code.
+            // Any other method (HEAD, PATCH, ...) needs an arm here and an HTTP
+            // helper in client.rs.
             let method = match http_method.as_str() {
                 "get" => HttpMethod::Get,
                 "post" => HttpMethod::Post,
                 "put" => HttpMethod::Put,
                 "delete" => HttpMethod::Delete,
-                // Path-item fields that are not HTTP operations — skip.
-                "parameters" | "summary" | "description" | "servers" | "$ref" => continue,
+                // Path-item fields without an effect on the generated code.
+                "summary" | "description" | "servers" => continue,
+                // Skipping these would silently drop parameters or operations.
+                "parameters" | "$ref" => crate::parser_strict::panic_unknown(
+                    "path_item_field",
+                    &format!("/paths{raw_path}/{http_method}"),
+                    "not supported at path level",
+                ),
                 other => crate::parser_strict::panic_unknown(
                     "http_method",
                     &format!("/paths{raw_path}/{other}"),
@@ -581,6 +627,8 @@ fn parse_tags(
                 .filter(|p| p.get("in").and_then(|i| i.as_str()) == Some("path"))
                 .filter_map(|p| {
                     let raw = p.get("name").and_then(|n| n.as_str())?;
+                    let pointer = format!("/paths{raw_path}/{http_method}/parameters/{raw}");
+                    expect_string_schema(p, "path_param_type", &pointer);
                     let multi_segment = path_param_is_multi_segment(p, raw);
                     Some(PathParam {
                         name: prop_name_to_rust(&raw.replace('-', "_")),
@@ -633,12 +681,14 @@ fn parse_tags(
                                 }
                             }
                             Some("number") => QueryParamType::F64,
-                            Some("string") | None => QueryParamType::Str,
-                            Some(other) => crate::parser_strict::panic_unknown(
-                                "query_param_type",
-                                &format!("/paths{raw_path}/{http_method}/parameters/{name}"),
-                                &format!("type={other:?}"),
-                            ),
+                            _ => {
+                                expect_string_schema(
+                                    p,
+                                    "query_param_type",
+                                    &format!("/paths{raw_path}/{http_method}/parameters/{name}"),
+                                );
+                                QueryParamType::Str
+                            }
                         };
                         (scalar, None)
                     };
@@ -681,19 +731,8 @@ fn parse_tags(
                 .filter(|p| p.get("in").and_then(|i| i.as_str()) == Some("header"))
                 .filter_map(|p| {
                     let raw = p.get("name").and_then(|n| n.as_str())?;
-                    let schema = p.get("schema").unwrap_or(p);
-                    // Header scalar types follow the same allow-list as query params.
-                    // String is the only type used by current NiFi specs; integer
-                    // and boolean would also be valid HTTP header value types if a
-                    // future spec adds them, so we extend the allow-list defensively.
-                    match schema.get("type").and_then(|t| t.as_str()) {
-                        Some("string") | None => {}
-                        Some(other) => crate::parser_strict::panic_unknown(
-                            "header_param_type",
-                            &format!("/paths{raw_path}/{http_method}/parameters/{raw}"),
-                            &format!("type={other:?}"),
-                        ),
-                    }
+                    let pointer = format!("/paths{raw_path}/{http_method}/parameters/{raw}");
+                    expect_string_schema(p, "header_param_type", &pointer);
                     let required = p.get("required").and_then(|r| r.as_bool()).unwrap_or(false);
                     Some(HeaderParam {
                         name: raw.to_string(),
@@ -723,9 +762,11 @@ fn parse_tags(
                     crate::content_type::resolve_request_body(content, &pointer)
                 });
 
-            let multipart_fields: Vec<MultipartField> =
-                if matches!(body_kind, Some(RequestBodyKind::Multipart)) {
-                    request_body
+            let multipart_fields: Vec<MultipartField> = if matches!(
+                body_kind,
+                Some(RequestBodyKind::Multipart)
+            ) {
+                request_body
                         .and_then(|rb| rb.get("content"))
                         .and_then(|c| c.get("multipart/form-data"))
                         .and_then(|m| m.get("schema"))
@@ -755,7 +796,12 @@ fn parse_tags(
                                             {
                                                 Some("number") => MultipartFieldType::F64,
                                                 Some("boolean") => MultipartFieldType::Bool,
-                                                _ => MultipartFieldType::String,
+                                                Some("string") => MultipartFieldType::String,
+                                                other => crate::parser_strict::panic_unknown(
+                                                    "multipart_field_type",
+                                                    &format!("/paths{raw_path}/{http_method}/requestBody/{name}"),
+                                                    &format!("type={other:?}"),
+                                                ),
                                             };
                                             MultipartField {
                                                 name: name.clone(),
@@ -778,9 +824,9 @@ fn parse_tags(
                             fields
                         })
                         .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
+            } else {
+                Vec::new()
+            };
 
             let responses = op.get("responses");
             // Pick the 2xx/default response to drive codegen. Prefer one that
