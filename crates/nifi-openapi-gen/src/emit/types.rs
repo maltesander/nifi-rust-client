@@ -1,58 +1,20 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
-
 use crate::emit::common::{InlineEnumMode, emit_doc_comment, field_type_to_rust};
-use crate::emit::types_shared;
+use crate::emit::types_shared::{self, TypeOwners};
 use crate::parser::{ApiSpec, TypeDef, TypeKind};
-use crate::util::{escape_keyword, wire_to_pascal};
+use crate::util::wire_to_pascal;
 
-/// Returns a list of `(filename, content)` pairs to write into `src/types/`.
+/// Returns a list of `(filename, content)` pairs for the `types` module of one
+/// NiFi version:
 ///
-/// - `"mod.rs"` — module declarations + glob re-exports for backward compat
-/// - `"common.rs"` — types referenced by 0 or 2+ tags
-/// - `"<tag>.rs"` — one file per tag for types used exclusively by that tag
+/// - `"mod.rs"`: module declarations and glob re-exports
+/// - `"common.rs"`: types that no tag or several tags refer to
+/// - `"<tag>.rs"`: types that only this tag refers to
 pub fn emit_types(spec: &ApiSpec) -> Vec<(String, String)> {
-    // Map type name → set of tag module_names that directly reference it.
-    let mut type_to_tags: HashMap<String, HashSet<String>> = HashMap::new();
-    for tag in &spec.tags {
-        for type_name in types_shared::types_referenced_by_tag(tag) {
-            type_to_tags
-                .entry(type_name)
-                .or_default()
-                .insert(tag.module_name.clone());
-        }
-    }
-
-    // Sort types into per-tag buckets or common.
-    // BTreeMap for deterministic file order.
-    let mut tag_types: BTreeMap<String, Vec<&TypeDef>> = BTreeMap::new();
-    let mut common_types: Vec<&TypeDef> = vec![];
-
-    for typedef in &spec.all_types {
-        match type_to_tags.get(&typedef.name) {
-            Some(tags) if tags.len() == 1 => {
-                let tag = tags.iter().next().unwrap().clone();
-                tag_types.entry(tag).or_default().push(typedef);
-            }
-            _ => common_types.push(typedef),
-        }
-    }
-
-    let mut files: Vec<(String, String)> = vec![];
-
-    // common.rs
-    files.push(("common.rs".into(), emit_type_file(&common_types)));
-
-    // per-tag files
-    let tag_names: Vec<String> = tag_types.keys().cloned().collect();
-    for tag_name in &tag_names {
-        let types = tag_types.get(tag_name).unwrap();
-        files.push((format!("{tag_name}.rs"), emit_type_file(types)));
-    }
-
-    // mod.rs — declares modules and re-exports all for backward compat
-    files.push(("mod.rs".into(), types_shared::emit_mod_rs(&tag_names)));
-
-    files
+    TypeOwners::new([spec]).emit_files(
+        &spec.all_types,
+        |t| t.name.as_str(),
+        |types, _| emit_type_file(types),
+    )
 }
 
 fn emit_type_file(types: &[&TypeDef]) -> String {
@@ -63,152 +25,72 @@ fn emit_type_file(types: &[&TypeDef]) -> String {
     out.push_str("#[allow(unused_imports)]\n");
     out.push_str("use super::*;\n\n");
     for typedef in types {
-        out.push_str(&emit_type(typedef));
-        out.push('\n');
+        emit_type(&mut out, typedef);
     }
     crate::util::format_source(&out)
 }
 
-fn emit_type(t: &TypeDef) -> String {
+fn emit_type(out: &mut String, t: &TypeDef) {
     match &t.kind {
-        TypeKind::Dto => emit_dto(t),
-        TypeKind::Entity { field, inner } => emit_entity(t, field, inner),
-        TypeKind::StringEnum(variants) => emit_standalone_string_enum(&t.name, variants),
+        TypeKind::Dto => emit_dto(out, t),
+        TypeKind::Entity { field, inner } => {
+            types_shared::emit_entity(out, &t.name, field, inner, t.doc.as_deref());
+        }
+        TypeKind::StringEnum(variants) => emit_query_param_enum(out, &t.name, variants),
     }
 }
 
-fn emit_dto(t: &TypeDef) -> String {
-    let mut out = String::new();
+fn emit_dto(out: &mut String, t: &TypeDef) {
     for field in &t.fields {
         if let Some(variants) = crate::emit::common::extract_inline_enum_variants(&field.ty) {
             let enum_name = format!("{}{}", t.name, wire_to_pascal(&field.rust_name));
-            out.push_str(&emit_string_enum(&enum_name, &variants));
-            out.push('\n');
+            emit_field_enum(out, &enum_name, &variants);
         }
     }
     if let Some(doc) = &t.doc {
-        emit_doc_comment(&mut out, doc, "");
+        emit_doc_comment(out, doc, "");
     }
     out.push_str("#[derive(Debug, Clone, Default, Deserialize, Serialize)]\n");
     out.push_str("#[serde(rename_all = \"camelCase\")]\n");
     out.push_str(&format!("pub struct {} {{\n", t.name));
     for field in &t.fields {
-        if let Some(doc) = &field.doc {
-            if field.read_only {
-                let mut full_doc = doc.clone();
-                full_doc.push_str(" Read-only — set by NiFi.");
-                emit_doc_comment(&mut out, &full_doc, "    ");
-            } else {
-                emit_doc_comment(&mut out, doc, "    ");
-            }
-        } else if field.read_only {
-            out.push_str("    /// Read-only — set by NiFi.\n");
-        }
-        let ty_str = field_type_to_rust(
-            &field.ty,
-            &t.name,
-            InlineEnumMode::Extract {
-                struct_name: &t.name,
-                field_name: &field.rust_name,
-            },
-        );
-        let field_ident = escape_keyword(&field.rust_name);
-        let is_option = matches!(&field.ty, crate::parser::FieldType::Opt(_));
-        if field_ident != field.rust_name && is_option {
-            out.push_str(&format!(
-                "    #[serde(rename = \"{}\", skip_serializing_if = \"Option::is_none\")]\n",
-                field.serde_name
-            ));
-        } else if field_ident != field.rust_name {
-            out.push_str(&format!(
-                "    #[serde(rename = \"{}\")]\n",
-                field.serde_name
-            ));
-        } else if is_option {
-            out.push_str("    #[serde(skip_serializing_if = \"Option::is_none\")]\n");
-        }
-        out.push_str(&format!("    pub {field_ident}: {ty_str},\n"));
+        let mode = InlineEnumMode::Extract {
+            struct_name: &t.name,
+            field_name: &field.rust_name,
+        };
+        let rust_ty = field_type_to_rust(&field.ty, &t.name, mode);
+        types_shared::emit_field(out, field, &rust_ty, false);
     }
-    out.push_str("}\n");
-    out
+    out.push_str("}\n\n");
 }
 
-fn emit_entity(t: &TypeDef, field: &str, inner: &str) -> String {
-    let mut out = String::new();
-    if let Some(doc) = &t.doc {
-        emit_doc_comment(&mut out, doc, "");
-    }
+/// Enum type of a DTO field.
+fn emit_field_enum(out: &mut String, name: &str, variants: &[String]) {
     out.push_str("#[derive(Debug, Clone, Default, Deserialize, Serialize)]\n");
-    out.push_str("#[serde(rename_all = \"camelCase\")]\n");
-    out.push_str(&format!("pub struct {} {{\n", t.name));
-    // The inner field is `Option<T>` so that NiFi responses which omit the field
-    // (e.g. empty-body 200/202 replies) deserialize without error.
-    out.push_str("    #[serde(skip_serializing_if = \"Option::is_none\")]\n");
-    out.push_str(&format!("    pub {field}: Option<{inner}>,\n"));
-    out.push_str("}\n");
-    out
+    out.push_str(&format!("pub enum {name} {{\n    #[default]\n"));
+    types_shared::emit_serde_variants(out, variants);
+    out.push_str(&format!("}}\n\nimpl {name} {{\n"));
+    types_shared::emit_as_str(out, variants);
+    out.push_str("}\n\n");
 }
 
-fn emit_string_enum(name: &str, variants: &[String]) -> String {
-    let mut out = String::new();
-    out.push_str("#[derive(Debug, Clone, Default, Deserialize, Serialize)]\n");
-    out.push_str(&format!("pub enum {name} {{\n"));
-    for (i, v) in variants.iter().enumerate() {
-        let variant = wire_to_pascal(v);
-        if i == 0 {
-            out.push_str("    #[default]\n");
-        }
-        out.push_str(&format!("    #[serde(rename = \"{v}\")]\n    {variant},\n"));
-    }
-    out.push_str("}\n");
-
-    // as_str() helper — feature-agnostic alternative to matching variants.
-    out.push('\n');
-    out.push_str(&format!("impl {name} {{\n"));
-    out.push_str("    /// Server wire value for this variant.\n");
-    out.push_str("    pub fn as_str(&self) -> &'static str {\n");
-    out.push_str("        match self {\n");
-    for v in variants {
-        let variant = wire_to_pascal(v);
-        out.push_str(&format!("            {name}::{variant} => \"{v}\",\n"));
-    }
-    out.push_str("        }\n");
-    out.push_str("    }\n");
-    out.push_str("}\n");
-    out
-}
-
-fn emit_standalone_string_enum(name: &str, variants: &[String]) -> String {
-    let mut out = String::new();
-    // No Default derive: standalone enums are always used as Option<T> query params
+/// Enum type of a query param. It has no `Default`, because the params are
+/// optional and `None` is the default.
+fn emit_query_param_enum(out: &mut String, name: &str, variants: &[String]) {
     out.push_str("#[derive(Debug, Clone, Deserialize, Serialize)]\n");
     out.push_str(&format!("pub enum {name} {{\n"));
-    for v in variants {
-        let variant = wire_to_pascal(v);
-        out.push_str(&format!("    #[serde(rename = \"{v}\")]\n    {variant},\n"));
-    }
-    out.push_str("}\n");
-    out.push('\n');
-    // Display impl so .to_string() produces the wire value in query param building
-    out.push_str(&format!("impl std::fmt::Display for {name} {{\n"));
-    out.push_str("    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n");
-    out.push_str("        let s = match self {\n");
-    for v in variants {
-        let variant = wire_to_pascal(v);
-        out.push_str(&format!("            {name}::{variant} => \"{v}\",\n"));
-    }
-    out.push_str("        };\n");
-    out.push_str("        f.write_str(s)\n");
-    out.push_str("    }\n");
-    out.push_str("}\n");
-    out
+    types_shared::emit_serde_variants(out, variants);
+    out.push_str("}\n\n");
+    types_shared::emit_display(out, name, variants);
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn static_string_enum_emits_as_str() {
-        let out = super::emit_string_enum(
+        let mut out = String::new();
+        super::emit_field_enum(
+            &mut out,
             "ScheduleComponentsEntityState",
             &["RUNNING".into(), "STOPPED".into(), "DISABLED".into()],
         );
@@ -216,8 +98,8 @@ mod tests {
             out.contains("pub fn as_str(&self) -> &'static str"),
             "missing as_str method: {out}"
         );
-        assert!(out.contains("ScheduleComponentsEntityState::Running => \"RUNNING\""));
-        assert!(out.contains("ScheduleComponentsEntityState::Stopped => \"STOPPED\""));
-        assert!(out.contains("ScheduleComponentsEntityState::Disabled => \"DISABLED\""));
+        assert!(out.contains("Self::Running => \"RUNNING\""));
+        assert!(out.contains("Self::Stopped => \"STOPPED\""));
+        assert!(out.contains("Self::Disabled => \"DISABLED\""));
     }
 }

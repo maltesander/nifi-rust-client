@@ -1,32 +1,23 @@
-//! Dynamic types emitter for `dynamic/types/*.rs`.
-//!
-//! Consumes a [`CanonicalSpec`] (the union of every shipped NiFi version's
-//! spec) and emits per-tag union DTOs where fields absent in any version are
-//! wrapped in `Option<T>`, plus sibling helper enums for inline-enum fields.
-//!
-//! Mechanical pieces shared with the single-version static emitter
-//! (`emit::types`) — the tag-reference walk and the `mod.rs` skeleton —
-//! live in [`crate::emit::types_shared`]. The per-type emission logic
-//! remains distinct because the output shape is intentionally different:
-//! this emitter unions variants and fields across versions, the static one
-//! passes through the single version under compilation.
+//! Emits `dynamic/types/*.rs`: one set of types that covers every bundled NiFi
+//! version. A field that some version does not have, or has with another type,
+//! becomes `Option<T>`. An inline string enum stays a `String` field and gets a
+//! helper enum next to its DTO.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::canonical::CanonicalSpec;
-use crate::emit::common::{InlineEnumMode, field_type_to_rust};
-use crate::emit::types_shared;
+use crate::emit::common::{
+    InlineEnumMode, emit_doc_comment, extract_inline_enum_variants, field_type_to_rust,
+};
+use crate::emit::types_shared::{self, TypeOwners};
 use crate::parser::{ApiSpec, Field, FieldType, TypeKind};
-use crate::util::{escape_keyword, wire_to_pascal};
+use crate::util::wire_to_pascal;
 
-/// Intermediate representation of a merged type across all API versions.
+/// A type merged over all versions.
 enum MergedType {
     Dto {
-        /// Union of all fields across versions, preserving insertion order via BTreeMap on rust_name.
-        fields: BTreeMap<String, Field>,
-        /// Fields that exist in every version with the same Rust type string.
-        /// These can be emitted without extra Option wrapping.
-        universal_fields: BTreeSet<String>,
+        /// All fields of all versions by Rust name.
+        fields: BTreeMap<String, MergedField>,
         /// Doc comment from the newest version that has the type.
         doc: Option<String>,
     },
@@ -40,67 +31,51 @@ enum MergedType {
     },
 }
 
-/// Sibling helper emitted alongside a DTO when one of its fields is an inline
-/// string enum. The parent field stays `Option<String>` (wire-tolerant); this
-/// type gives callers a typed companion via `as_str` / `from_wire`.
+struct MergedField {
+    /// The field as the newest version declares it.
+    newest: Field,
+    /// Number of versions that declare the field with this type.
+    versions: usize,
+}
+
+/// Helper enum for a DTO field that is an inline string enum. The field itself is
+/// `Option<String>`, so that values from newer servers still deserialize.
 pub(super) struct InlineEnumHelper {
     pub(super) parent_dto: String,
     pub(super) parent_field: String,
     pub(super) field_doc: Option<String>,
-    /// `None` ⇒ helper lands in `common.rs`; `Some(tag)` ⇒ goes to that tag's file.
+    /// Tag file of the helper, or `None` for `common.rs`.
     pub(super) owner_tag: Option<String>,
-    /// Union of variants across all versions. `BTreeSet` ⇒ deterministic, sorted.
+    /// Variants of all versions.
     pub(super) variants: BTreeSet<String>,
 }
 
-/// Insert or merge an inline-enum helper. Panics with an actionable message
-/// when two distinct parent DTOs would produce the same helper name.
-pub(super) fn merge_inline_enum(
+/// Insert a helper or add its variants to the existing one. Panics when two DTOs
+/// would produce the same helper name.
+fn merge_inline_enum(
     inline_enums: &mut BTreeMap<String, InlineEnumHelper>,
-    helper_name: String,
-    parent_dto: &str,
-    parent_field: &str,
-    field_doc: Option<String>,
-    owner_tag: Option<String>,
-    variants: Vec<String>,
+    name: String,
+    helper: InlineEnumHelper,
 ) {
-    match inline_enums.get_mut(&helper_name) {
-        Some(existing) if existing.parent_dto != parent_dto => {
+    match inline_enums.get_mut(&name) {
+        Some(existing) if existing.parent_dto != helper.parent_dto => {
             panic!(
                 "nifi-openapi-gen: inline-enum helper name collision\n  \
-                 helper: {helper_name}\n  \
+                 helper: {name}\n  \
                  parents: [{}.{} (tag={:?}), {}.{} (tag={:?})]\n\
-                 A DTO-field override table does not exist yet — rename one of the \
-                 conflicting field declarations in the OpenAPI spec, or open an \
-                 issue to add field-level naming_overrides support.",
+                 There is no override table for DTO fields yet. Add one, or derive \
+                 a different helper name in emit/dynamic/types.rs.",
                 existing.parent_dto,
                 existing.parent_field,
                 existing.owner_tag,
-                parent_dto,
-                parent_field,
-                owner_tag,
+                helper.parent_dto,
+                helper.parent_field,
+                helper.owner_tag,
             );
         }
-        Some(existing) => {
-            for v in variants {
-                existing.variants.insert(v);
-            }
-        }
+        Some(existing) => existing.variants.extend(helper.variants),
         None => {
-            let mut variant_set = BTreeSet::new();
-            for v in variants {
-                variant_set.insert(v);
-            }
-            inline_enums.insert(
-                helper_name,
-                InlineEnumHelper {
-                    parent_dto: parent_dto.to_string(),
-                    parent_field: parent_field.to_string(),
-                    field_doc,
-                    owner_tag,
-                    variants: variant_set,
-                },
-            );
+            inline_enums.insert(name, helper);
         }
     }
 }
@@ -117,141 +92,59 @@ pub fn emit_types(canonical: &CanonicalSpec) -> Vec<(String, String)> {
 
 /// `specs` must be ordered oldest first.
 fn emit_types_from_specs(specs: &[(&str, &ApiSpec)]) -> Vec<(String, String)> {
-    let type_to_tags = build_type_to_tags(specs);
-    let (merged, inline_enums) = merge_all_types(specs, &type_to_tags);
-
-    // Assign each merged type to exactly one tag or common.
-    // BTreeMap for deterministic file order.
-    let mut tag_types: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    let mut common_names: Vec<&str> = vec![];
-
-    for name in merged.keys() {
-        match type_to_tags.get(name.as_str()) {
-            Some(tags) if tags.len() == 1 => {
-                let tag = tags.iter().next().unwrap().clone();
-                tag_types.entry(tag).or_default().push(name.as_str());
-            }
-            _ => common_names.push(name.as_str()),
-        }
-    }
-
-    let mut files: Vec<(String, String)> = vec![];
-
-    // common.rs
-    files.push((
-        "common.rs".into(),
-        emit_dynamic_type_file(&common_names, &merged, &inline_enums, None),
-    ));
-
-    // per-tag files
-    let tag_names: Vec<String> = tag_types.keys().cloned().collect();
-    for tag_name in &tag_names {
-        let names = tag_types.get(tag_name).unwrap();
-        files.push((
-            format!("{tag_name}.rs"),
-            emit_dynamic_type_file(names, &merged, &inline_enums, Some(tag_name)),
-        ));
-    }
-
-    // mod.rs
-    files.push(("mod.rs".into(), types_shared::emit_mod_rs(&tag_names)));
-
-    files
+    let owners = TypeOwners::new(specs.iter().map(|(_, spec)| *spec));
+    let (merged, inline_enums) = merge_all_types(specs, &owners);
+    owners.emit_files(
+        &merged,
+        |(name, _)| name.as_str(),
+        |types, tag| emit_type_file(types, &inline_enums, tag, specs.len()),
+    )
 }
 
-fn build_type_to_tags(specs: &[(&str, &ApiSpec)]) -> HashMap<String, HashSet<String>> {
-    let mut type_to_tags: HashMap<String, HashSet<String>> = HashMap::new();
-    for (_version, spec) in specs {
-        for tag in &spec.tags {
-            for type_name in types_shared::types_referenced_by_tag(tag) {
-                type_to_tags
-                    .entry(type_name)
-                    .or_default()
-                    .insert(tag.module_name.clone());
-            }
-        }
-    }
-    type_to_tags
-}
-
-fn emit_dynamic_type_file(
-    names: &[&str],
-    merged: &BTreeMap<String, MergedType>,
+fn emit_type_file(
+    types: &[(&String, &MergedType)],
     inline_enums: &BTreeMap<String, InlineEnumHelper>,
-    owner_tag: Option<&str>,
+    tag: Option<&str>,
+    num_versions: usize,
 ) -> String {
     let mut out = String::new();
-    let tag_label = owner_tag.unwrap_or("shared / cross-tag");
-    out.push_str(&format!(
-        "//! Generated dynamic types for the `{tag_label}` API tag.\n"
-    ));
-    out.push_str("//!\n");
-    out.push_str("//! Includes union DTOs, entity wrappers, standalone string enums, and\n");
-    out.push_str("//! field-level enum helpers (`Option<String>` + typed companion).\n");
+    match tag {
+        Some(tag) => out.push_str(&format!(
+            "//! Generated dynamic types for the `{tag}` API tag.\n"
+        )),
+        None => {
+            out.push_str("//! Generated dynamic types that no API tag or several tags refer to.\n")
+        }
+    }
     out.push_str("#![allow(dead_code, private_interfaces, unused_imports)]\n\n");
     out.push_str("use serde::{Deserialize, Serialize};\n");
     out.push_str("use super::*;\n\n");
 
-    for name in names {
-        let mt = match merged.get(*name) {
-            Some(m) => m,
-            None => continue,
-        };
-        emit_merged_type(&mut out, name, mt);
+    for (name, merged) in types {
+        emit_merged_type(&mut out, name, merged, num_versions);
     }
-
-    // Helper enums whose owner_tag matches this file.
-    let mut helpers_for_file: Vec<(&String, &InlineEnumHelper)> = inline_enums
-        .iter()
-        .filter(|(_, h)| h.owner_tag.as_deref() == owner_tag)
-        .collect();
-    helpers_for_file.sort_by(|a, b| a.0.cmp(b.0));
-    let first_helper_doc_marker = helpers_for_file
-        .first()
-        .map(|(_, h)| format!("/// Wire values for `{}::{}`", h.parent_dto, h.parent_field));
-
-    for (name, helper) in helpers_for_file {
-        emit_inline_enum_helper(&mut out, name, helper);
-    }
-
-    let mut formatted = crate::util::format_source(&out);
-
-    // Add section banner before helpers if any exist. This must happen AFTER
-    // format_source because prettyplease strips line comments, so we inject it
-    // into the formatted output by searching for the first helper's doc comment.
-    if let Some(pos) = first_helper_doc_marker.and_then(|marker| formatted.find(&marker)) {
-        formatted.insert_str(
-            pos,
-            "// ── Inline-enum helpers ──────────────────────────────────────────────\n\n",
-        );
-    }
-
-    formatted
-}
-
-/// Emit a complete inline-enum helper block: doc-comment preamble (with optional
-/// field-doc passthrough), `#[non_exhaustive]` enum, `as_str`, `from_wire`,
-/// `Display`, and `From<T> for String`. Variants iterate in BTreeSet order
-/// (alphabetic by wire value).
-pub(super) fn emit_inline_enum_helper(out: &mut String, name: &str, helper: &InlineEnumHelper) {
-    // Doc preamble — always emitted
-    out.push_str(&format!(
-        "/// Wire values for `{}::{}`.\n",
-        helper.parent_dto, helper.parent_field
-    ));
-    out.push_str("///\n");
-    out.push_str("/// Helper enum — the parent field is `Option<String>` so unknown\n");
-    out.push_str(
-        "/// server values still deserialize. Convert via [`Self::as_str`] / [`Self::from_wire`].\n",
-    );
-    if let Some(doc) = &helper.field_doc {
-        out.push_str("///\n");
-        for line in doc.lines() {
-            out.push_str(&format!("/// {line}\n"));
+    for (name, helper) in inline_enums {
+        if helper.owner_tag.as_deref() == tag {
+            emit_inline_enum_helper(&mut out, name, helper);
         }
     }
+    crate::util::format_source(&out)
+}
 
-    // Enum
+pub(super) fn emit_inline_enum_helper(out: &mut String, name: &str, helper: &InlineEnumHelper) {
+    out.push_str(&format!(
+        "/// Wire values for `{}::{}`.\n\
+         ///\n\
+         /// The field itself is `Option<String>`, so that values unknown to this\n\
+         /// client still deserialize. Convert with [`Self::as_str`] and\n\
+         /// [`Self::from_wire`].\n",
+        helper.parent_dto, helper.parent_field
+    ));
+    if let Some(doc) = &helper.field_doc {
+        out.push_str("///\n");
+        emit_doc_comment(out, doc, "");
+    }
+
     out.push_str("#[non_exhaustive]\n");
     out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\n");
     out.push_str(&format!("pub enum {name} {{\n"));
@@ -260,147 +153,72 @@ pub(super) fn emit_inline_enum_helper(out: &mut String, name: &str, helper: &Inl
     }
     out.push_str("}\n\n");
 
-    // impl block: as_str + from_wire
     out.push_str(&format!("impl {name} {{\n"));
-    out.push_str("    /// Server wire value (e.g. `\"RUNNING\"`).\n");
-    out.push_str("    pub fn as_str(&self) -> &'static str {\n");
-    out.push_str("        match self {\n");
-    for wire in &helper.variants {
-        out.push_str(&format!(
-            "            Self::{} => \"{}\",\n",
-            wire_to_pascal(wire),
-            wire
-        ));
-    }
-    out.push_str("        }\n");
-    out.push_str("    }\n\n");
-    out.push_str("    /// Parse a wire string into the typed variant. Returns `None` for\n");
-    out.push_str("    /// values not present in any supported NiFi version's spec.\n");
+    types_shared::emit_as_str(out, &helper.variants);
+    out.push_str("\n    /// Parse a wire value. Returns `None` for values that no supported\n");
+    out.push_str("    /// NiFi version declares.\n");
     out.push_str("    pub fn from_wire(s: &str) -> Option<Self> {\n");
     out.push_str("        match s {\n");
     for wire in &helper.variants {
         out.push_str(&format!(
-            "            \"{}\" => Some(Self::{}),\n",
-            wire,
+            "            \"{wire}\" => Some(Self::{}),\n",
             wire_to_pascal(wire)
         ));
     }
     out.push_str("            _ => None,\n");
-    out.push_str("        }\n");
-    out.push_str("    }\n");
-    out.push_str("}\n\n");
+    out.push_str("        }\n    }\n}\n\n");
 
-    // Display impl
-    out.push_str(&format!("impl std::fmt::Display for {name} {{\n"));
-    out.push_str("    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n");
-    out.push_str("        f.write_str(self.as_str())\n");
-    out.push_str("    }\n");
-    out.push_str("}\n\n");
-
-    // From<T> for String
-    out.push_str(&format!("impl From<{name}> for String {{\n"));
-    out.push_str(&format!("    fn from(v: {name}) -> String {{\n"));
-    out.push_str("        v.as_str().to_string()\n");
-    out.push_str("    }\n");
-    out.push_str("}\n\n");
+    out.push_str(&format!(
+        "impl std::fmt::Display for {name} {{\n    \
+             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        \
+                 f.write_str(self.as_str())\n    \
+             }}\n\
+         }}\n\n\
+         impl From<{name}> for String {{\n    \
+             fn from(v: {name}) -> String {{\n        \
+                 v.as_str().to_string()\n    \
+             }}\n\
+         }}\n\n"
+    ));
 }
 
-fn emit_merged_type(out: &mut String, name: &str, mt: &MergedType) {
-    match mt {
-        MergedType::Dto {
-            fields,
-            universal_fields,
-            doc,
-        } => {
-            if let Some(d) = doc {
-                for line in d.lines() {
-                    out.push_str(&format!("/// {line}\n"));
-                }
+fn emit_merged_type(out: &mut String, name: &str, merged: &MergedType, num_versions: usize) {
+    match merged {
+        MergedType::Dto { fields, doc } => {
+            if let Some(doc) = doc {
+                emit_doc_comment(out, doc, "");
             }
             out.push_str("#[non_exhaustive]\n");
             out.push_str("#[derive(Debug, Clone, Default, Deserialize, Serialize)]\n");
             out.push_str("#[serde(rename_all = \"camelCase\")]\n");
             out.push_str(&format!("pub struct {name} {{\n"));
-            for field in fields.values() {
-                let rust_ty = field_type_to_rust(&field.ty, name, InlineEnumMode::AsString);
-                let is_universal = universal_fields.contains(&field.rust_name);
-                let final_ty = if is_universal {
-                    rust_ty
-                } else {
-                    wrap_in_option(&field.ty, &rust_ty)
-                };
-                if let Some(field_doc) = &field.doc {
-                    for line in field_doc.lines() {
-                        out.push_str(&format!("    /// {line}\n"));
-                    }
+            for MergedField { newest, versions } in fields.values() {
+                let in_every_version = *versions == num_versions;
+                let mut rust_ty = field_type_to_rust(&newest.ty, name, InlineEnumMode::AsString);
+                if !in_every_version && !matches!(newest.ty, FieldType::Opt(_)) {
+                    rust_ty = format!("Option<{rust_ty}>");
                 }
-                if field.serde_name != field.rust_name {
-                    out.push_str(&format!(
-                        "    #[serde(rename = \"{}\")]\n",
-                        field.serde_name
-                    ));
-                }
-                if !is_universal {
-                    out.push_str("    #[serde(default)]\n");
-                }
-                if final_ty.starts_with("Option<") {
-                    out.push_str("    #[serde(skip_serializing_if = \"Option::is_none\")]\n");
-                }
-                out.push_str(&format!(
-                    "    pub {}: {final_ty},\n",
-                    escape_keyword(&field.rust_name)
-                ));
+                types_shared::emit_field(out, newest, &rust_ty, !in_every_version);
             }
             out.push_str("}\n\n");
         }
         MergedType::Entity { field, inner, doc } => {
-            if let Some(d) = doc {
-                for line in d.lines() {
-                    out.push_str(&format!("/// {line}\n"));
-                }
-            }
-            out.push_str("#[derive(Debug, Clone, Default, Deserialize, Serialize)]\n");
-            out.push_str("#[serde(rename_all = \"camelCase\")]\n");
-            out.push_str(&format!("pub struct {name} {{\n"));
-            out.push_str("    #[serde(skip_serializing_if = \"Option::is_none\")]\n");
-            out.push_str(&format!(
-                "    pub {}: Option<{inner}>,\n",
-                escape_keyword(field)
-            ));
-            out.push_str("}\n\n");
+            types_shared::emit_entity(out, name, field, inner, doc.as_deref());
         }
         MergedType::StringEnum { variants } => {
             out.push_str("#[non_exhaustive]\n");
             out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]\n");
             out.push_str(&format!("pub enum {name} {{\n"));
-            for wire in variants {
-                let pascal = wire_to_pascal(wire);
-                out.push_str(&format!("    #[serde(rename = \"{wire}\")]\n"));
-                out.push_str(&format!("    {pascal},\n"));
-            }
+            types_shared::emit_serde_variants(out, variants);
             out.push_str("}\n\n");
-
-            out.push_str(&format!("impl std::fmt::Display for {name} {{\n"));
-            out.push_str(
-                "    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n",
-            );
-            out.push_str("        match self {\n");
-            for wire in variants {
-                let pascal = wire_to_pascal(wire);
-                out.push_str(&format!(
-                    "            {name}::{pascal} => write!(f, \"{wire}\"),\n"
-                ));
-            }
-            out.push_str("        }\n");
-            out.push_str("    }\n");
-            out.push_str("}\n\n");
+            types_shared::emit_display(out, name, variants);
         }
     }
 }
 
 fn merge_all_types(
     specs: &[(&str, &ApiSpec)],
-    type_to_tags: &HashMap<String, HashSet<String>>,
+    owners: &TypeOwners,
 ) -> (
     BTreeMap<String, MergedType>,
     BTreeMap<String, InlineEnumHelper>,
@@ -408,140 +226,71 @@ fn merge_all_types(
     let mut merged: BTreeMap<String, MergedType> = BTreeMap::new();
     let mut inline_enums: BTreeMap<String, InlineEnumHelper> = BTreeMap::new();
 
-    // Pass 1: collect all fields from all versions (union)
-    // Also track per-type: which versions contain this type, and per-field: presence count + type string
-    let num_versions = specs.len();
-
-    // Track: type_name -> (field_name -> (presence_count, rust_type_string, consistent))
-    let mut field_presence: BTreeMap<String, BTreeMap<String, (usize, String, bool)>> =
-        BTreeMap::new();
-    // Track: type_name -> number of versions this type appears in
-    let mut type_version_count: BTreeMap<String, usize> = BTreeMap::new();
-
-    // Newest first, so that the first definition seen (and its docs) wins.
+    // Newest first, so that the first definition seen (and its docs) wins. A type
+    // that changes its kind between versions is reported by the non-additive
+    // detector, so the mismatch is ignored here.
     for (_version, spec) in specs.iter().rev() {
         for td in &spec.all_types {
+            let entry = merged.entry(td.name.clone());
             match &td.kind {
                 TypeKind::Dto => {
-                    *type_version_count.entry(td.name.clone()).or_default() += 1;
-
-                    let entry = merged
-                        .entry(td.name.clone())
-                        .or_insert_with(|| MergedType::Dto {
-                            fields: BTreeMap::new(),
-                            universal_fields: BTreeSet::new(),
-                            doc: td.doc.clone(),
-                        });
-                    if let MergedType::Dto { fields, .. } = entry {
+                    let merged_type = entry.or_insert_with(|| MergedType::Dto {
+                        fields: BTreeMap::new(),
+                        doc: td.doc.clone(),
+                    });
+                    if let MergedType::Dto { fields, .. } = merged_type {
                         for field in &td.fields {
-                            fields
-                                .entry(field.rust_name.clone())
-                                .or_insert_with(|| field.clone());
+                            merge_field(fields, &td.name, field);
                         }
                     }
-
-                    // Track field presence and type consistency
-                    let type_fields = field_presence.entry(td.name.clone()).or_default();
                     for field in &td.fields {
-                        let rust_ty =
-                            field_type_to_rust(&field.ty, &td.name, InlineEnumMode::AsString);
-                        let entry = type_fields
-                            .entry(field.rust_name.clone())
-                            .or_insert_with(|| (0, rust_ty.clone(), true));
-                        entry.0 += 1;
-                        if entry.1 != rust_ty {
-                            entry.2 = false; // type mismatch
-                        }
-                    }
-
-                    // Collect inline enum helpers (FieldType::Enum reached through Opt/List/Map).
-                    for field in &td.fields {
-                        let Some(variants) =
-                            crate::emit::common::extract_inline_enum_variants(&field.ty)
-                        else {
+                        let Some(variants) = extract_inline_enum_variants(&field.ty) else {
                             continue;
-                        };
-                        let helper_name = format!(
-                            "{}{}",
-                            td.name,
-                            crate::util::wire_to_pascal(&field.rust_name)
-                        );
-                        let owner_tag = match type_to_tags.get(&td.name) {
-                            Some(tags) if tags.len() == 1 => {
-                                Some(tags.iter().next().unwrap().clone())
-                            }
-                            _ => None,
                         };
                         merge_inline_enum(
                             &mut inline_enums,
-                            helper_name,
-                            &td.name,
-                            &field.rust_name,
-                            field.doc.clone(),
-                            owner_tag,
-                            variants,
+                            format!("{}{}", td.name, wire_to_pascal(&field.rust_name)),
+                            InlineEnumHelper {
+                                parent_dto: td.name.clone(),
+                                parent_field: field.rust_name.clone(),
+                                field_doc: field.doc.clone(),
+                                owner_tag: owners.tag_of(&td.name).map(str::to_string),
+                                variants: variants.into_iter().collect(),
+                            },
                         );
                     }
                 }
                 TypeKind::Entity { field, inner } => {
-                    merged
-                        .entry(td.name.clone())
-                        .or_insert_with(|| MergedType::Entity {
-                            field: field.clone(),
-                            inner: inner.clone(),
-                            doc: td.doc.clone(),
-                        });
+                    entry.or_insert_with(|| MergedType::Entity {
+                        field: field.clone(),
+                        inner: inner.clone(),
+                        doc: td.doc.clone(),
+                    });
                 }
                 TypeKind::StringEnum(variants) => {
-                    let entry =
-                        merged
-                            .entry(td.name.clone())
-                            .or_insert_with(|| MergedType::StringEnum {
-                                variants: BTreeSet::new(),
-                            });
-                    if let MergedType::StringEnum { variants: existing } = entry {
-                        for v in variants {
-                            existing.insert(v.clone());
-                        }
+                    let merged_type = entry.or_insert_with(|| MergedType::StringEnum {
+                        variants: BTreeSet::new(),
+                    });
+                    if let MergedType::StringEnum { variants: all } = merged_type {
+                        all.extend(variants.iter().cloned());
                     }
                 }
             }
         }
     }
-
-    // Pass 2: compute universal_fields for each Dto type.
-    // A field is universal if:
-    // 1. The type itself exists in all versions (type_version_count == num_versions)
-    // 2. The field appears in every version where the type exists
-    // 3. The Rust type string is consistent across all versions
-    for (type_name, mt) in merged.iter_mut() {
-        if let MergedType::Dto {
-            universal_fields, ..
-        } = mt
-        {
-            let versions_with_type = type_version_count.get(type_name).copied().unwrap_or(0);
-            if versions_with_type < num_versions {
-                // Type doesn't exist in all versions — no fields can be universal
-                continue;
-            }
-            if let Some(fields_info) = field_presence.get(type_name) {
-                for (field_name, (count, _ty, consistent)) in fields_info {
-                    if *count == versions_with_type && *consistent {
-                        universal_fields.insert(field_name.clone());
-                    }
-                }
-            }
-        }
-    }
-
     (merged, inline_enums)
 }
 
-/// Wrap the type in `Option<T>` unless it is already `Option<T>` (i.e. `FieldType::Opt`).
-fn wrap_in_option(ty: &FieldType, rust_str: &str) -> String {
-    match ty {
-        FieldType::Opt(_) => rust_str.to_string(),
-        _ => format!("Option<{rust_str}>"),
+fn merge_field(fields: &mut BTreeMap<String, MergedField>, type_name: &str, field: &Field) {
+    let merged = fields
+        .entry(field.rust_name.clone())
+        .or_insert_with(|| MergedField {
+            newest: field.clone(),
+            versions: 0,
+        });
+    let rust_ty = |f: &Field| field_type_to_rust(&f.ty, type_name, InlineEnumMode::AsString);
+    if rust_ty(field) == rust_ty(&merged.newest) {
+        merged.versions += 1;
     }
 }
 
@@ -552,7 +301,6 @@ mod tests {
     use crate::parser::{
         ApiSpec, Endpoint, Field, FieldType, HttpMethod, TagGroup, TypeDef, TypeKind,
     };
-    use std::collections::HashMap;
 
     fn make_spec(types: Vec<TypeDef>) -> ApiSpec {
         ApiSpec {
@@ -787,7 +535,7 @@ mod tests {
     #[test]
     fn dynamic_types_split_per_tag() {
         // AboutDto and AboutEntity are referenced by the "flow" tag
-        // PositionDto is not referenced by any tag — goes to common.rs
+        // PositionDto is not referenced by any tag, so it goes to common.rs
         let about_dto = TypeDef {
             name: "AboutDto".to_string(),
             kind: TypeKind::Dto,
@@ -862,8 +610,6 @@ mod tests {
             "common.rs should contain AboutDto"
         );
     }
-
-    // --- Phase 4a canonical entry point test ---
 
     fn spec_with_about() -> ApiSpec {
         ApiSpec {
@@ -944,8 +690,8 @@ mod tests {
             doc: None,
         };
         let spec = make_spec(vec![td]);
-        let type_to_tags = HashMap::new();
-        let (_merged, inline_enums) = merge_all_types(&[("2.8.0", &spec)], &type_to_tags);
+        let (_merged, inline_enums) =
+            merge_all_types(&[("2.8.0", &spec)], &TypeOwners::new([&spec]));
         let helper = inline_enums
             .get("ScheduleComponentsEntityState")
             .expect("helper not collected");
@@ -956,7 +702,7 @@ mod tests {
             vec!["RUNNING".to_string(), "STOPPED".to_string()],
         );
         assert_eq!(helper.field_doc.as_deref(), Some("The desired state"));
-        assert_eq!(helper.owner_tag, None); // empty type_to_tags ⇒ goes to common.rs
+        assert_eq!(helper.owner_tag, None); // no tag refers to it, so it goes to common.rs
     }
 
     #[test]
@@ -976,9 +722,10 @@ mod tests {
         };
         let spec_a = make_spec(vec![make(vec!["A".into(), "B".into()])]);
         let spec_b = make_spec(vec![make(vec!["B".into(), "C".into()])]);
-        let type_to_tags = HashMap::new();
-        let (_merged, inline_enums) =
-            merge_all_types(&[("2.7.2", &spec_a), ("2.8.0", &spec_b)], &type_to_tags);
+        let (_merged, inline_enums) = merge_all_types(
+            &[("2.7.2", &spec_a), ("2.8.0", &spec_b)],
+            &TypeOwners::new([&spec_a, &spec_b]),
+        );
         let helper = inline_enums.get("DtoState").expect("helper not collected");
         assert_eq!(
             helper.variants.iter().cloned().collect::<Vec<_>>(),
@@ -1014,23 +761,15 @@ mod tests {
             }],
             doc: None,
         };
-        let spec = make_spec(vec![td_single, td_shared]);
-        let mut type_to_tags: HashMap<String, HashSet<String>> = HashMap::new();
-        type_to_tags
-            .entry("Dto".to_string())
-            .or_default()
-            .insert("flow".to_string());
-        // "Shared" referenced by two tags ⇒ should land in common.rs.
-        type_to_tags
-            .entry("Shared".to_string())
-            .or_default()
-            .insert("flow".to_string());
-        type_to_tags
-            .entry("Shared".to_string())
-            .or_default()
-            .insert("processors".to_string());
-
-        let (_merged, inline_enums) = merge_all_types(&[("2.8.0", &spec)], &type_to_tags);
+        let spec = make_spec_with_tags(
+            vec![td_single, td_shared],
+            vec![
+                make_tag("flow", vec!["Dto", "Shared"]),
+                make_tag("processors", vec!["Shared"]),
+            ],
+        );
+        let (_merged, inline_enums) =
+            merge_all_types(&[("2.8.0", &spec)], &TypeOwners::new([&spec]));
 
         let dto_state = inline_enums
             .get("DtoState")
@@ -1053,31 +792,15 @@ mod tests {
     #[test]
     #[should_panic(expected = "inline-enum helper name collision")]
     fn merge_panics_when_two_dtos_resolve_to_same_helper_name() {
-        // Drive a collision by calling merge_inline_enum directly with two
-        // distinct parent_dto values for the same helper_name. Production
-        // code computes helper_name = format!("{ParentDto}{PascalCase(field)}"),
-        // so two DTOs would only collide if a naming_overrides rename forced it —
-        // but the panic logic is independent of how the collision arose.
-        let mut inline_enums: BTreeMap<String, InlineEnumHelper> = BTreeMap::new();
-        inline_enums.insert(
-            "FooState".to_string(),
-            InlineEnumHelper {
-                parent_dto: "Foo".into(),
-                parent_field: "state".into(),
-                field_doc: None,
-                owner_tag: None,
-                variants: BTreeSet::from(["A".to_string()]),
-            },
-        );
-        super::merge_inline_enum(
-            &mut inline_enums,
-            "FooState".to_string(),
-            "Bar", // different parent — should panic
-            "state",
-            None,
-            None,
-            vec!["B".to_string()],
-        );
+        // `Foo.bar_state` and `FooBar.state` both become `FooBarState`.
+        let dto = |name: &str, field: &str| TypeDef {
+            name: name.to_string(),
+            kind: TypeKind::Dto,
+            fields: vec![make_field(field, FieldType::Enum(vec!["A".to_string()]))],
+            doc: None,
+        };
+        let spec = make_spec(vec![dto("Foo", "bar_state"), dto("FooBar", "state")]);
+        merge_all_types(&[("2.8.0", &spec)], &TypeOwners::new([&spec]));
     }
 
     #[test]
@@ -1110,7 +833,7 @@ mod tests {
         super::emit_inline_enum_helper(&mut out, "ScheduleComponentsEntityState", &helper);
         // doc preamble
         assert!(out.contains("/// Wire values for `ScheduleComponentsEntity::state`."));
-        assert!(out.contains("/// Helper enum"));
+        assert!(out.contains("/// The field itself is `Option<String>`"));
         // field-doc passthrough
         assert!(out.contains("/// The desired state of the descendant components"));
         // enum + non_exhaustive
@@ -1133,7 +856,7 @@ mod tests {
         assert!(out.contains("impl std::fmt::Display for ScheduleComponentsEntityState"));
         // From<T> for String
         assert!(out.contains("impl From<ScheduleComponentsEntityState> for String"));
-        // No serde derives — wire-detached
+        // No serde derives, the enum is not part of a DTO
         assert!(
             !out.contains("Deserialize") && !out.contains("Serialize"),
             "helper must not have serde derives"
@@ -1264,61 +987,5 @@ mod tests {
                 "{name} module doc missing"
             );
         }
-    }
-
-    #[test]
-    fn helper_section_banner_emitted_when_helpers_present() {
-        // DTO not referenced by any tag ⇒ lands in common.rs with its helper.
-        let dto = TypeDef {
-            name: "DtoWithHelper".to_string(),
-            kind: TypeKind::Dto,
-            fields: vec![Field {
-                rust_name: "state".to_string(),
-                serde_name: "state".to_string(),
-                ty: FieldType::Opt(Box::new(FieldType::Enum(vec!["A".into()]))),
-                doc: None,
-                read_only: false,
-                deprecated: false,
-            }],
-            doc: None,
-        };
-        let spec = make_spec(vec![dto]);
-        let files = emit_types_from_specs(&[("2.8.0", &spec)]);
-        let common = files
-            .iter()
-            .find(|(n, _)| n == "common.rs")
-            .unwrap()
-            .1
-            .as_str();
-        assert!(
-            common.contains("// ── Inline-enum helpers"),
-            "banner missing; got:\n{common}"
-        );
-    }
-
-    #[test]
-    fn helper_section_banner_skipped_when_no_helpers() {
-        // DTO not referenced by any tag, no enum fields ⇒ lands in common.rs with NO helpers.
-        let dto = TypeDef {
-            name: "DtoNoHelper".to_string(),
-            kind: TypeKind::Dto,
-            fields: vec![make_field(
-                "version",
-                FieldType::Opt(Box::new(FieldType::Str)),
-            )],
-            doc: None,
-        };
-        let spec = make_spec(vec![dto]);
-        let files = emit_types_from_specs(&[("2.8.0", &spec)]);
-        let common = files
-            .iter()
-            .find(|(n, _)| n == "common.rs")
-            .unwrap()
-            .1
-            .as_str();
-        assert!(
-            !common.contains("// ── Inline-enum helpers"),
-            "banner should not appear when there are no helpers"
-        );
     }
 }

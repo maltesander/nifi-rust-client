@@ -38,6 +38,7 @@ pub(crate) fn extract_inline_enum_variants(ty: &FieldType) -> Option<Vec<String>
 }
 
 /// Controls how `FieldType::Enum` is mapped to a Rust type name.
+#[derive(Clone, Copy)]
 pub(crate) enum InlineEnumMode<'a> {
     /// Static mode: generate an inline enum type named `{struct_name}{PascalCase(field_name)}`.
     Extract {
@@ -59,29 +60,18 @@ pub(crate) fn field_type_to_rust(
 ) -> String {
     match ty {
         FieldType::Str => "String".into(),
-        // The wrapper accepts either a JSON string or a JSON number on the
-        // wire (NiFi 2.9.0 emits `timestamp` as Unix ms despite the spec
-        // saying `string + format: date-time`). The path resolves inside the
-        // generated module tree because the per-version `types/*.rs` and the
-        // dynamic `dynamic/types/*.rs` are both included into the
-        // `nifi-rust-client` crate via `include!()` / generated `pub mod`
-        // declarations from `lib.rs`.
+        // NiFi 2.9.0 and later send date-times as numbers although the spec says
+        // string. This wrapper accepts both.
         FieldType::DateTimeStr => "crate::compat::FlexibleString".into(),
         FieldType::Bool => "bool".into(),
         FieldType::I32 => "i32".into(),
         FieldType::I64 => "i64".into(),
         FieldType::F64 => "f64".into(),
         FieldType::Opt(inner) => {
-            format!(
-                "Option<{}>",
-                field_type_to_rust(inner, struct_name, reborrow_mode(&mode))
-            )
+            format!("Option<{}>", field_type_to_rust(inner, struct_name, mode))
         }
         FieldType::List(inner) => {
-            format!(
-                "Vec<{}>",
-                field_type_to_rust(inner, struct_name, reborrow_mode(&mode))
-            )
+            format!("Vec<{}>", field_type_to_rust(inner, struct_name, mode))
         }
         FieldType::Ref(name) => {
             if name == struct_name {
@@ -90,7 +80,7 @@ pub(crate) fn field_type_to_rust(
                 name.clone()
             }
         }
-        FieldType::Enum(_) => match &mode {
+        FieldType::Enum(_) => match mode {
             InlineEnumMode::Extract {
                 struct_name,
                 field_name,
@@ -101,21 +91,8 @@ pub(crate) fn field_type_to_rust(
         },
         FieldType::Map(value_ty) => format!(
             "std::collections::HashMap<String, {}>",
-            field_type_to_rust(value_ty, struct_name, reborrow_mode(&mode))
+            field_type_to_rust(value_ty, struct_name, mode)
         ),
-    }
-}
-
-fn reborrow_mode<'a>(mode: &'a InlineEnumMode<'a>) -> InlineEnumMode<'a> {
-    match mode {
-        InlineEnumMode::Extract {
-            struct_name,
-            field_name,
-        } => InlineEnumMode::Extract {
-            struct_name,
-            field_name,
-        },
-        InlineEnumMode::AsString => InlineEnumMode::AsString,
     }
 }
 

@@ -72,3 +72,11 @@ fn entity_keeps_its_doc_and_omits_an_unset_field() {
         "got:\n{out}"
     );
 }
+
+#[test]
+fn read_only_fields_say_so() {
+    let mut dto = about_dto("About");
+    dto.fields[0].read_only = true;
+    let out = emit(&[("2.9.0", vec![dto])]);
+    assert!(out.contains("Read-only, set by NiFi."), "{out}");
+}
