@@ -1,299 +1,186 @@
-//! Command dispatch for `nifictl`.
+//! Runs the parsed command.
 //!
-//! The top-level [`run`] entry point matches on the parsed
-//! [`crate::cli::Commands`] and routes each arm to either a porcelain
-//! helper or the shared [`dispatch_resource`] path (which every
-//! generated resource subcommand goes through).
-//!
-//! Auth-input resolution (`resolve_password_input`, `warn_password_flag_used`)
-//! lives here because it is only consumed by arms in this module.
+//! [`run`] matches on [`Commands`]. Generated resource commands all go
+//! through [`dispatch_resource`]. Hand-written commands call into
+//! [`crate::porcelain`].
 
-use crate::cli::{Cli, Commands, ConfigCommand, FlowCommand, OpsCommand};
-use crate::{
-    client_factory, config, confirm, dry_run, error, generated, output, porcelain, wait_wire,
-};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-/// Fires once per process on stderr when `--password` was passed on the CLI.
-static PASSWORD_FLAG_WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+use nifi_rust_client::dynamic::DynamicClient;
+use nifi_rust_client::wait::WaitConfig;
+use serde_json::Value;
 
-fn warn_password_flag_used() {
-    if PASSWORD_FLAG_WARNED.set(()).is_ok() {
+use crate::cli::{Cli, Commands, ConfigCommand, FlowCommand, GlobalArgs, OpsCommand};
+use crate::client_factory::{Credentials, ResolvedParams, Target};
+use crate::config::{Config, Context};
+use crate::dry_run::CliCtx;
+use crate::error::CliError;
+use crate::output::{self, CliOutput};
+use crate::porcelain::{self, token_cache};
+use crate::{confirm, generated, wait_wire};
+
+/// The context and server a command works with.
+struct Session<'a> {
+    globals: &'a GlobalArgs,
+    /// Names the token cache file. `default` if there is no context.
+    context_name: String,
+    context: Option<Context>,
+    target: Target,
+}
+
+impl<'a> Session<'a> {
+    fn new(globals: &'a GlobalArgs) -> Result<Self, CliError> {
+        // Warn even on a dry run. The secret was visible as soon as the
+        // command started.
+        warn_about_visible_secrets(globals);
+
+        let config = load_config(globals)?;
+        let context_name = resolve_context_name(config.as_ref(), globals.context.as_deref())?;
+        let context = resolve_context(config, globals)?;
+        let target = Target::resolve(globals.url.clone(), globals.insecure, context.as_ref())?;
+        Ok(Self {
+            globals,
+            context_name,
+            context,
+            target,
+        })
+    }
+
+    fn ctx(&self) -> CliCtx<'_> {
+        CliCtx {
+            dry_run: self.globals.dry_run,
+            yes: self.globals.yes,
+            base_url: &self.target.url,
+        }
+    }
+
+    fn token_file(&self) -> PathBuf {
+        token_cache::cache_path(&self.context_name)
+    }
+
+    fn params(&self) -> Result<ResolvedParams, CliError> {
+        let flags = Credentials {
+            username: self.globals.username.clone(),
+            password: self.globals.password.clone(),
+            token: self.globals.token.clone(),
+        };
+        // An empty variable counts as unset, so that `NIFI_TOKEN= nifictl`
+        // works.
+        let var = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+        let env = Credentials {
+            username: var("NIFI_USERNAME"),
+            password: var("NIFI_PASSWORD"),
+            token: var("NIFI_TOKEN"),
+        };
+        ResolvedParams::resolve(self.target.clone(), flags, env, self.context.as_ref())
+    }
+
+    /// An authenticated client, or an offline one for `--dry-run`, which
+    /// needs no credentials.
+    async fn client(&self) -> Result<DynamicClient, CliError> {
+        if self.globals.dry_run {
+            self.target.offline_client()
+        } else {
+            self.params()?.connect_with_cache(&self.token_file()).await
+        }
+    }
+}
+
+fn warn_about_visible_secrets(globals: &GlobalArgs) {
+    if globals.password.is_some() {
         eprintln!(
             "warning: --password is visible to other local users via the process list; \
              prefer NIFI_PASSWORD, a context's password_env, or the interactive prompt"
         );
     }
-}
-
-/// Resolve the password input for `ResolvedParams::resolve`:
-///
-/// - If `--password` was passed (`Some(_)`), warn once and return it.
-/// - Otherwise fall back to the `NIFI_PASSWORD` env var (no warning).
-///
-/// The env-var fallback lives here because the clap attribute no longer
-/// reads `NIFI_PASSWORD` automatically — that coupling made it impossible
-/// to tell the two sources apart and fire the warning selectively.
-fn resolve_password_input(cli_password: Option<String>) -> Option<String> {
-    if cli_password.is_some() {
-        warn_password_flag_used();
-        cli_password
-    } else {
-        std::env::var("NIFI_PASSWORD").ok()
-    }
-}
-
-/// Fires once per process on stderr when `--token` was passed on the CLI.
-static TOKEN_FLAG_WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-
-fn warn_token_flag_used() {
-    if TOKEN_FLAG_WARNED.set(()).is_ok() {
+    if globals.token.is_some() {
         eprintln!(
             "warning: --token is visible to other local users via the process list; \
-             prefer NIFI_TOKEN, a context's cached token, or `nifictl login`"
+             prefer NIFI_TOKEN, a context's token_env, or `nifictl login`"
         );
     }
 }
 
-/// Resolve the token input the same way `resolve_password_input` resolves
-/// the password — split clap from the env-var fallback so the visibility
-/// warning fires only when the value actually came from the CLI.
-fn resolve_token_input(cli_token: Option<String>) -> Option<String> {
-    if cli_token.is_some() {
-        warn_token_flag_used();
-        cli_token
-    } else {
-        std::env::var("NIFI_TOKEN").ok()
-    }
+fn render(result: &CliOutput, globals: &GlobalArgs) -> Result<(), CliError> {
+    let format = globals.output.resolve();
+    Ok(output::render(result, format, &mut std::io::stdout())?)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The `--wait` timeout, or `None` without `--wait`. Call this before
+/// sending anything, so that a typo cannot surface after a change was made.
+fn wait_timeout(globals: &GlobalArgs) -> Result<Option<Duration>, CliError> {
+    globals
+        .wait
+        .then(|| wait_wire::parse_wait_timeout(&globals.wait_timeout))
+        .transpose()
+}
+
 async fn dispatch_resource(
     resource: generated::GeneratedResource,
-    config_path: Option<&std::path::Path>,
-    context_name_override: Option<&str>,
-    url: Option<String>,
-    username: Option<String>,
-    password: Option<String>,
-    token: Option<String>,
-    insecure: bool,
-    dry_run: bool,
-    yes: bool,
-    wait: bool,
-    wait_timeout: &str,
-    output: output::OutputFormat,
-) -> Result<(), error::CliError> {
-    let cfg = load_config(config_path)?;
-    let context = resolve_context(&cfg, context_name_override)?;
-
-    // Dry-run: skip auth resolution entirely. Only URL + insecure are
-    // needed because porcelain handlers short-circuit before any
-    // network call. The live path resolves full auth (including any
-    // cached token) below.
-    let (client, base_url) = if dry_run {
-        let dr = client_factory::ResolvedParams::resolve_url_only(url, insecure, context)?;
-        let client = nifi_rust_client::NifiClientBuilder::new(&dr.url)?
-            .danger_accept_invalid_certs(dr.insecure)
-            .build_dynamic()?;
-        (client, dr.url)
-    } else {
-        let context_name = resolve_context_name(&cfg, context_name_override)?;
-        let params = client_factory::ResolvedParams::resolve(
-            url, username, password, token, insecure, context,
-        )?;
-        let url_clone = params.url.clone();
-        let client = params.build_client_with_cache(&context_name).await?;
-        (client, url_clone)
-    };
-
-    let ctx = dry_run::CliCtx {
-        dry_run,
-        yes,
-        base_url: &base_url,
-    };
-
-    let wait_plan = if wait {
-        wait_wire::peek_wait_plan(&resource)?
-    } else {
-        None
-    };
-
-    let mut result = generated::dispatch_generated(resource, &client, &ctx).await?;
-
-    if let Some(plan) = wait_plan {
-        if ctx.dry_run {
-            let timeout = wait_wire::parse_wait_timeout(wait_timeout)?;
-            eprintln!(
-                "  + would then {}",
-                wait_wire::describe_wait_plan(&plan, timeout)
-            );
-        } else {
-            let dispatch_value = match &result {
-                output::CliOutput::Single(v) => v.clone(),
-                _ => serde_json::Value::Null,
-            };
-            let timeout = wait_wire::parse_wait_timeout(wait_timeout)?;
-            result = wait_wire::run_wait_plan(plan, dispatch_value, &client, timeout).await?;
+    globals: &GlobalArgs,
+) -> Result<(), CliError> {
+    let session = Session::new(globals)?;
+    let wait = match wait_timeout(globals)? {
+        None => None,
+        Some(timeout) => {
+            let plan = wait_wire::peek_wait_plan(&resource)?.ok_or_else(|| {
+                CliError::User("--wait is not supported on this command".to_string())
+            })?;
+            Some((plan, timeout))
         }
-    } else if wait {
-        return Err(error::CliError::User(
-            "--wait is not supported on this command".to_string(),
-        ));
-    }
+    };
 
-    output::render(&result, output.resolve(), &mut std::io::stdout()).map_err(error::CliError::Io)
+    let client = session.client().await?;
+    let mut result = generated::dispatch_generated(resource, &client, &session.ctx()).await?;
+
+    if let Some((plan, timeout)) = wait {
+        if globals.dry_run {
+            wait_wire::print_dry_run_wait(&wait_wire::describe_wait_plan(&plan), timeout);
+        } else {
+            let response = match result {
+                CliOutput::Single(value) => value,
+                _ => Value::Null,
+            };
+            result = wait_wire::run_wait_plan(plan, response, &client, timeout).await?;
+        }
+    }
+    render(&result, globals)
 }
 
-/// Route every uniform generated-resource variant through `dispatch_resource`
-/// in one place — the body is identical for all ~28 arms, and listing each
-/// one by hand drowned `run()` in boilerplate.
-///
-/// The macro takes the parsed `Cli` + the current arm's inner `command`
-/// plus the `Commands` / `GeneratedResource` variant name and expands to
-/// a single `dispatch_resource(...)` call. Using `.clone()` on the `Cli`
-/// flag fields mirrors the previous hand-written arms exactly.
+/// Pass a generated resource command to [`dispatch_resource`].
 macro_rules! dispatch_uniform {
-    ($cli:ident, $command:ident, $variant:ident) => {
+    ($globals:ident, $command:ident, $variant:ident) => {
         dispatch_resource(
             generated::GeneratedResource::$variant { command: $command },
-            $cli.config.as_deref(),
-            $cli.context.as_deref(),
-            $cli.url.clone(),
-            $cli.username.clone(),
-            resolve_password_input($cli.password.clone()),
-            resolve_token_input($cli.token.clone()),
-            $cli.insecure,
-            $cli.dry_run,
-            $cli.yes,
-            $cli.wait,
-            &$cli.wait_timeout,
-            $cli.output,
+            &$globals,
         )
         .await
     };
 }
 
-pub(crate) async fn run(cli: Cli) -> Result<(), error::CliError> {
-    match cli.command {
+pub(crate) async fn run(cli: Cli) -> Result<(), CliError> {
+    let Cli { globals, command } = cli;
+    match command {
         Commands::Login => {
-            let cfg = load_config(cli.config.as_deref())?;
-            let context_name = resolve_context_name(&cfg, cli.context.as_deref())?;
-            let context = resolve_context(&cfg, cli.context.as_deref())?;
-            let params = client_factory::ResolvedParams::resolve(
-                cli.url,
-                cli.username,
-                resolve_password_input(cli.password),
-                resolve_token_input(cli.token),
-                cli.insecure,
-                context,
-            )?;
-            porcelain::login::login(&params, &context_name).await
+            let session = Session::new(&globals)?;
+            porcelain::login::login(&session.params()?, &session.token_file()).await
         }
         Commands::Logout => {
-            let cfg = load_config(cli.config.as_deref())?;
-            let context_name = resolve_context_name(&cfg, cli.context.as_deref())?;
-            porcelain::login::logout(&context_name)
+            let config = load_config(&globals)?;
+            let name = resolve_context_name(config.as_ref(), globals.context.as_deref())?;
+            porcelain::login::logout(&name)
         }
         Commands::Status => {
-            let cfg = load_config(cli.config.as_deref())?;
-            let context_name = resolve_context_name(&cfg, cli.context.as_deref())?;
-            let context = resolve_context(&cfg, cli.context.as_deref())?;
-            let params = client_factory::ResolvedParams::resolve(
-                cli.url,
-                cli.username,
-                resolve_password_input(cli.password),
-                resolve_token_input(cli.token),
-                cli.insecure,
-                context,
-            )?;
-            let client = params.build_client_with_cache(&context_name).await?;
-            let result = porcelain::status::status(&client).await?;
-            output::render(&result, cli.output.resolve(), &mut std::io::stdout())
-                .map_err(error::CliError::Io)
+            let session = Session::new(&globals)?;
+            let client = session
+                .params()?
+                .connect_with_cache(&session.token_file())
+                .await?;
+            render(&porcelain::status::status(&client).await?, &globals)
         }
-        Commands::Config(cmd) => handle_config(cmd, cli.config.as_deref()).await,
-        Commands::Ops(cmd) => {
-            let cfg = load_config(cli.config.as_deref())?;
-            let context = resolve_context(&cfg, cli.context.as_deref())?;
-
-            // Resolve the password / token input up-front: this fires the
-            // `--password` / `--token` visibility warning regardless of
-            // dry-run, since the secret was already exposed on the process
-            // list the moment the user typed it. The dry-run branch then
-            // ignores the value; the live branch consumes it.
-            let password_input = resolve_password_input(cli.password);
-            let token_input = resolve_token_input(cli.token);
-
-            // Resolve URL + insecure first — needed both for the confirm
-            // gate's display string and for the dry-run client. Auth is
-            // resolved later, only on the live path, so --dry-run works
-            // without --token / --username / context auth.
-            let dr = client_factory::ResolvedParams::resolve_url_only(
-                cli.url.clone(),
-                cli.insecure,
-                context,
-            )?;
-            let ctx = dry_run::CliCtx {
-                dry_run: cli.dry_run,
-                yes: cli.yes,
-                base_url: &dr.url,
-            };
-
-            // Single canonical confirm gate for destructive Ops commands —
-            // runs before any network call so a non-TTY / missing --yes
-            // refuses immediately. Porcelain handlers no longer re-gate;
-            // see `confirm::run_for_ops` for the full contract.
-            confirm::run_for_ops(&cmd, &ctx)?;
-
-            // On --dry-run, skip authentication: the handler short-circuits
-            // before touching the client, so we only need a constructed
-            // (not authenticated) DynamicClient for the signature.
-            let client = if ctx.dry_run {
-                nifi_rust_client::NifiClientBuilder::new(&dr.url)?
-                    .danger_accept_invalid_certs(dr.insecure)
-                    .build_dynamic()?
-            } else {
-                let context_name = resolve_context_name(&cfg, cli.context.as_deref())?;
-                let params = client_factory::ResolvedParams::resolve(
-                    cli.url,
-                    cli.username,
-                    password_input,
-                    token_input,
-                    cli.insecure,
-                    context,
-                )?;
-                params.build_client_with_cache(&context_name).await?
-            };
-
-            let result = match &cmd {
-                OpsCommand::StartPg { pg_id } => {
-                    porcelain::ops::start_pg(&client, pg_id, &ctx).await?
-                }
-                OpsCommand::StopPg { pg_id } => {
-                    porcelain::ops::stop_pg(&client, pg_id, &ctx).await?
-                }
-                OpsCommand::EnableServices { pg_id } => {
-                    porcelain::ops::enable_services(&client, pg_id, &ctx).await?
-                }
-                OpsCommand::DisableServices { pg_id } => {
-                    porcelain::ops::disable_services(&client, pg_id, &ctx).await?
-                }
-            };
-
-            // `--wait` (live path only): block until the requested state is
-            // reached. Dry-run never hits the server, so there is nothing to
-            // poll.
-            if cli.wait && !ctx.dry_run {
-                let timeout = wait_wire::parse_wait_timeout(&cli.wait_timeout)?;
-                let config = nifi_rust_client::wait::WaitConfig {
-                    timeout,
-                    ..Default::default()
-                };
-                porcelain::ops::wait_for_ops(&client, &cmd, config).await?;
-            }
-
-            output::render(&result, cli.output.resolve(), &mut std::io::stdout())
-                .map_err(error::CliError::Io)
-        }
+        Commands::Config(cmd) => handle_config(cmd, &globals),
+        Commands::Ops(cmd) => run_ops(cmd, &globals).await,
         Commands::Completions { shell } => {
             use clap::CommandFactory;
             clap_complete::generate(
@@ -304,332 +191,250 @@ pub(crate) async fn run(cli: Cli) -> Result<(), error::CliError> {
             );
             Ok(())
         }
-        Commands::Flow { command } => {
-            // Generated flow subcommands fall through to the shared
-            // dispatch_resource helper (same as any other resource).
-            if let FlowCommand::Generated(generated_cmd) = command {
-                return dispatch_resource(
-                    generated::GeneratedResource::Flow {
-                        command: generated_cmd,
-                    },
-                    cli.config.as_deref(),
-                    cli.context.as_deref(),
-                    cli.url,
-                    cli.username,
-                    resolve_password_input(cli.password),
-                    resolve_token_input(cli.token),
-                    cli.insecure,
-                    cli.dry_run,
-                    cli.yes,
-                    cli.wait,
-                    &cli.wait_timeout,
-                    cli.output,
-                )
-                .await;
-            }
-
-            // Porcelain flow verbs — export, import, replace.
-            if cli.wait {
-                return Err(error::CliError::User(
-                    "--wait is not supported on flow porcelain commands".to_string(),
-                ));
-            }
-
-            let cfg = load_config(cli.config.as_deref())?;
-            let context = resolve_context(&cfg, cli.context.as_deref())?;
-
-            // Resolve the password / token input up-front: this fires the
-            // `--password` / `--token` visibility warning regardless of
-            // dry-run, since the secret was already exposed on the process
-            // list the moment the user typed it. The dry-run branch then
-            // ignores the value; the live branch consumes it.
-            let password_input = resolve_password_input(cli.password);
-            let token_input = resolve_token_input(cli.token);
-
-            // Resolve URL + insecure first — needed both for the confirm
-            // gate's display string and for the dry-run client. Auth is
-            // resolved later, only on the live path, so --dry-run works
-            // without --token / --username / context auth.
-            let dr = client_factory::ResolvedParams::resolve_url_only(
-                cli.url.clone(),
-                cli.insecure,
-                context,
-            )?;
-            let ctx = dry_run::CliCtx {
-                dry_run: cli.dry_run,
-                yes: cli.yes,
-                base_url: &dr.url,
-            };
-
-            // Single canonical confirm gate for destructive Flow porcelain
-            // commands. Same contract as `confirm::run_for_ops`.
-            confirm::run_for_flow(&command, &ctx)?;
-
-            let client = if ctx.dry_run {
-                nifi_rust_client::NifiClientBuilder::new(&dr.url)?
-                    .danger_accept_invalid_certs(dr.insecure)
-                    .build_dynamic()?
-            } else {
-                let context_name = resolve_context_name(&cfg, cli.context.as_deref())?;
-                let params = client_factory::ResolvedParams::resolve(
-                    cli.url,
-                    cli.username,
-                    password_input,
-                    token_input,
-                    cli.insecure,
-                    context,
-                )?;
-                params.build_client_with_cache(&context_name).await?
-            };
-
-            let result = match command {
-                FlowCommand::Export(args) => {
-                    porcelain::flow::export(
-                        &client,
-                        &args.pg_id,
-                        args.output.as_deref(),
-                        args.include_referenced_services,
-                        args.include_component_state,
-                        &ctx,
-                    )
-                    .await?
-                }
-                FlowCommand::Import(args) => {
-                    porcelain::flow::import(
-                        &client,
-                        &args.parent_pg_id,
-                        &args.file,
-                        args.name.as_deref(),
-                        &ctx,
-                    )
-                    .await?
-                }
-                FlowCommand::Replace(args) => {
-                    porcelain::flow::replace(
-                        &client,
-                        &args.pg_id,
-                        &args.file,
-                        args.stop_first,
-                        &ctx,
-                    )
-                    .await?
-                }
-                FlowCommand::Generated(_) => unreachable!("handled above"),
-            };
-
-            output::render(&result, cli.output.resolve(), &mut std::io::stdout())
-                .map_err(error::CliError::Io)
-        }
-        // Every remaining arm has the same shape: unwrap the inner
-        // `command`, wrap it in the matching `GeneratedResource` variant,
-        // and call `dispatch_resource` with the per-invocation Cli flags.
-        // The `dispatch_uniform!` macro expands to exactly that call.
-        Commands::Access { command } => dispatch_uniform!(cli, command, Access),
-        Commands::Authentication { command } => dispatch_uniform!(cli, command, Authentication),
-        Commands::Connections { command } => dispatch_uniform!(cli, command, Connections),
-        Commands::Connectors { command } => dispatch_uniform!(cli, command, Connectors),
-        Commands::Controller { command } => dispatch_uniform!(cli, command, Controller),
+        Commands::Flow { command } => match command {
+            FlowCommand::Generated(command) => dispatch_uniform!(globals, command, Flow),
+            command => run_flow(command, &globals).await,
+        },
+        Commands::Access { command } => dispatch_uniform!(globals, command, Access),
+        Commands::Authentication { command } => dispatch_uniform!(globals, command, Authentication),
+        Commands::Connections { command } => dispatch_uniform!(globals, command, Connections),
+        Commands::Connectors { command } => dispatch_uniform!(globals, command, Connectors),
+        Commands::Controller { command } => dispatch_uniform!(globals, command, Controller),
         Commands::ControllerServices { command } => {
-            dispatch_uniform!(cli, command, ControllerServices)
+            dispatch_uniform!(globals, command, ControllerServices)
         }
-        Commands::Counters { command } => dispatch_uniform!(cli, command, Counters),
-        Commands::DataTransfer { command } => dispatch_uniform!(cli, command, DataTransfer),
-        Commands::FlowFileQueues { command } => dispatch_uniform!(cli, command, FlowFileQueues),
-        Commands::Funnels { command } => dispatch_uniform!(cli, command, Funnels),
-        Commands::InputPorts { command } => dispatch_uniform!(cli, command, InputPorts),
-        Commands::Labels { command } => dispatch_uniform!(cli, command, Labels),
-        Commands::OutputPorts { command } => dispatch_uniform!(cli, command, OutputPorts),
+        Commands::Counters { command } => dispatch_uniform!(globals, command, Counters),
+        Commands::DataTransfer { command } => dispatch_uniform!(globals, command, DataTransfer),
+        Commands::FlowFileQueues { command } => dispatch_uniform!(globals, command, FlowFileQueues),
+        Commands::Funnels { command } => dispatch_uniform!(globals, command, Funnels),
+        Commands::InputPorts { command } => dispatch_uniform!(globals, command, InputPorts),
+        Commands::Labels { command } => dispatch_uniform!(globals, command, Labels),
+        Commands::OutputPorts { command } => dispatch_uniform!(globals, command, OutputPorts),
         Commands::ParameterContexts { command } => {
-            dispatch_uniform!(cli, command, ParameterContexts)
+            dispatch_uniform!(globals, command, ParameterContexts)
         }
         Commands::ParameterProviders { command } => {
-            dispatch_uniform!(cli, command, ParameterProviders)
+            dispatch_uniform!(globals, command, ParameterProviders)
         }
-        Commands::Policies { command } => dispatch_uniform!(cli, command, Policies),
-        Commands::ProcessGroups { command } => dispatch_uniform!(cli, command, ProcessGroups),
-        Commands::Processors { command } => dispatch_uniform!(cli, command, Processors),
-        Commands::Provenance { command } => dispatch_uniform!(cli, command, Provenance),
+        Commands::Policies { command } => dispatch_uniform!(globals, command, Policies),
+        Commands::ProcessGroups { command } => dispatch_uniform!(globals, command, ProcessGroups),
+        Commands::Processors { command } => dispatch_uniform!(globals, command, Processors),
+        Commands::Provenance { command } => dispatch_uniform!(globals, command, Provenance),
         Commands::ProvenanceEvents { command } => {
-            dispatch_uniform!(cli, command, ProvenanceEvents)
+            dispatch_uniform!(globals, command, ProvenanceEvents)
         }
         Commands::RemoteProcessGroups { command } => {
-            dispatch_uniform!(cli, command, RemoteProcessGroups)
+            dispatch_uniform!(globals, command, RemoteProcessGroups)
         }
-        Commands::ReportingTasks { command } => dispatch_uniform!(cli, command, ReportingTasks),
-        Commands::Resources { command } => dispatch_uniform!(cli, command, Resources),
-        Commands::SiteToSite { command } => dispatch_uniform!(cli, command, SiteToSite),
-        Commands::Snippets { command } => dispatch_uniform!(cli, command, Snippets),
+        Commands::ReportingTasks { command } => dispatch_uniform!(globals, command, ReportingTasks),
+        Commands::Resources { command } => dispatch_uniform!(globals, command, Resources),
+        Commands::SiteToSite { command } => dispatch_uniform!(globals, command, SiteToSite),
+        Commands::Snippets { command } => dispatch_uniform!(globals, command, Snippets),
         Commands::SystemDiagnostics { command } => {
-            dispatch_uniform!(cli, command, SystemDiagnostics)
+            dispatch_uniform!(globals, command, SystemDiagnostics)
         }
-        Commands::Tenants { command } => dispatch_uniform!(cli, command, Tenants),
-        Commands::Versions { command } => dispatch_uniform!(cli, command, Versions),
+        Commands::Tenants { command } => dispatch_uniform!(globals, command, Tenants),
+        Commands::Versions { command } => dispatch_uniform!(globals, command, Versions),
     }
 }
 
-async fn handle_config(
-    cmd: ConfigCommand,
-    config_path: Option<&std::path::Path>,
-) -> Result<(), error::CliError> {
+async fn run_ops(cmd: OpsCommand, globals: &GlobalArgs) -> Result<(), CliError> {
+    let session = Session::new(globals)?;
+    let wait = wait_timeout(globals)?;
+    confirm::run_for_ops(&cmd, &session.ctx())?;
+
+    let client = session.client().await?;
+    let result = porcelain::ops::run(&client, &cmd, &session.ctx()).await?;
+    if let Some(timeout) = wait {
+        if globals.dry_run {
+            wait_wire::print_dry_run_wait(&porcelain::ops::describe_wait(&cmd), timeout);
+        } else {
+            let config = WaitConfig {
+                timeout,
+                ..Default::default()
+            };
+            porcelain::ops::wait_for_ops(&client, &cmd, config).await?;
+        }
+    }
+    render(&result, globals)
+}
+
+/// Run `flow export`, `import` or `replace`.
+async fn run_flow(command: FlowCommand, globals: &GlobalArgs) -> Result<(), CliError> {
+    if globals.wait {
+        return Err(CliError::User(
+            "--wait is not supported on flow export, import and replace".to_string(),
+        ));
+    }
+    let session = Session::new(globals)?;
+    let ctx = session.ctx();
+    confirm::run_for_flow(&command, &ctx)?;
+
+    let client = session.client().await?;
+    let result = match command {
+        FlowCommand::Export(args) => {
+            porcelain::flow::export(
+                &client,
+                &args.pg_id,
+                args.output.as_deref(),
+                args.include_referenced_services,
+                args.include_component_state,
+                &ctx,
+            )
+            .await?
+        }
+        FlowCommand::Import(args) => {
+            porcelain::flow::import(
+                &client,
+                &args.parent_pg_id,
+                &args.file,
+                args.name.as_deref(),
+                &ctx,
+            )
+            .await?
+        }
+        FlowCommand::Replace(args) => {
+            porcelain::flow::replace(&client, &args.pg_id, &args.file, args.stop_first, &ctx)
+                .await?
+        }
+        FlowCommand::Generated(_) => unreachable!("handled in run()"),
+    };
+    render(&result, globals)
+}
+
+fn handle_config(cmd: ConfigCommand, globals: &GlobalArgs) -> Result<(), CliError> {
+    let path = config_path(globals);
     match cmd {
         ConfigCommand::View => {
-            let default_path = config::Config::default_path();
-            let path = config_path.unwrap_or(&default_path);
-            match load_config(Some(path))? {
-                None => {
-                    println!("No config file found");
-                }
-                Some(cfg) => {
-                    println!("Config file: {}", path.display());
-                    match &cfg.current_context {
-                        Some(ctx) => println!("Current context: {ctx}"),
-                        None => println!("Current context: (none)"),
-                    }
-                    println!("Contexts ({}):", cfg.contexts.len());
-                    for ctx in &cfg.contexts {
-                        let active = cfg
-                            .current_context
-                            .as_deref()
-                            .map(|c| c == ctx.name)
-                            .unwrap_or(false);
-                        let marker = if active { "*" } else { " " };
-                        println!("  {marker} {} ({})", ctx.name, ctx.url);
-                    }
-                }
+            let Some(cfg) = read_config(&path)? else {
+                println!("No config file found");
+                return Ok(());
+            };
+            println!("Config file: {}", path.display());
+            println!(
+                "Current context: {}",
+                cfg.current_context.as_deref().unwrap_or("(none)")
+            );
+            println!("Contexts ({}):", cfg.contexts.len());
+            for ctx in &cfg.contexts {
+                println!("  {} {} ({})", active_marker(&cfg, ctx), ctx.name, ctx.url);
             }
+            Ok(())
         }
         ConfigCommand::Contexts => {
-            let default_path = config::Config::default_path();
-            let path = config_path.unwrap_or(&default_path);
-            match load_config(Some(path))? {
-                None => {
-                    println!("No config file found");
-                }
-                Some(cfg) => {
-                    for ctx in &cfg.contexts {
-                        let active = cfg
-                            .current_context
-                            .as_deref()
-                            .map(|c| c == ctx.name)
-                            .unwrap_or(false);
-                        let marker = if active { "*" } else { " " };
-                        println!("{marker} {}", ctx.name);
-                    }
-                }
+            let Some(cfg) = read_config(&path)? else {
+                println!("No config file found");
+                return Ok(());
+            };
+            for ctx in &cfg.contexts {
+                println!("{} {}", active_marker(&cfg, ctx), ctx.name);
             }
+            Ok(())
         }
         ConfigCommand::UseContext { name } => {
-            let default_path = config::Config::default_path();
-            let path = config_path.unwrap_or(&default_path);
-            if !path.exists() {
-                return Err(error::CliError::User(format!(
-                    "config file not found: {}",
-                    path.display()
-                )));
-            }
-            porcelain::config_cmd::use_context(path, &name)?;
+            require_file(&path)?;
+            porcelain::config_cmd::use_context(&path, &name)
         }
         ConfigCommand::DeleteContext { name } => {
-            let default_path = config::Config::default_path();
-            let path = config_path.unwrap_or(&default_path);
-            if !path.exists() {
-                return Err(error::CliError::User(format!(
-                    "config file not found: {}",
-                    path.display()
-                )));
-            }
-            porcelain::config_cmd::delete_context(path, &name)?;
+            require_file(&path)?;
+            porcelain::config_cmd::delete_context(&path, &name)
         }
     }
-    Ok(())
 }
 
-/// Load config from the given path, or the default path if `None`.
-/// Returns `Ok(None)` if the file does not exist.
-fn load_config(path: Option<&std::path::Path>) -> Result<Option<config::Config>, error::CliError> {
-    let default_path = config::Config::default_path();
-    let resolved = path.unwrap_or(&default_path);
-    if !resolved.exists() {
+fn active_marker(cfg: &Config, ctx: &Context) -> &'static str {
+    if cfg.current_context.as_deref() == Some(&ctx.name) {
+        "*"
+    } else {
+        " "
+    }
+}
+
+fn config_path(globals: &GlobalArgs) -> PathBuf {
+    globals.config.clone().unwrap_or_else(Config::default_path)
+}
+
+fn require_file(path: &Path) -> Result<(), CliError> {
+    if path.exists() {
+        Ok(())
+    } else {
+        Err(CliError::User(format!(
+            "config file not found: {}",
+            path.display()
+        )))
+    }
+}
+
+/// Read the config file. `None` if it does not exist.
+fn read_config(path: &Path) -> Result<Option<Config>, CliError> {
+    if !path.exists() {
         return Ok(None);
     }
-    let cfg = config::Config::load(resolved)?;
-    Ok(Some(cfg))
+    Ok(Some(Config::load(path)?))
 }
 
-/// Resolve the context name for token caching purposes.
-/// Uses --context flag, then config's current_context, then "default" as fallback.
-///
-/// The resolved name is later concatenated into a filesystem path
-/// (`~/.nifictl/tokens/<context>`), so it MUST not contain path separators
-/// or `..` segments. A user passing `--context "../etc/passwd"` would
-/// otherwise read/write outside the tokens dir. We reject path-traversal
-/// shapes up front with [`error::CliError::User`] before any filesystem
-/// access.
-fn resolve_context_name(
-    cfg: &Option<config::Config>,
-    name: Option<&str>,
-) -> Result<String, error::CliError> {
-    let resolved = if let Some(n) = name {
-        n.to_string()
-    } else if let Some(config) = cfg
-        && let Some(ctx) = &config.current_context
-    {
-        ctx.clone()
-    } else {
-        "default".to_string()
-    };
-    validate_context_name(&resolved)?;
-    Ok(resolved)
+/// Read the config file. The default file is optional, but one named with
+/// `--config` or `NIFICTL_CONFIG` must exist.
+fn load_config(globals: &GlobalArgs) -> Result<Option<Config>, CliError> {
+    let path = config_path(globals);
+    if globals.config.is_some() {
+        require_file(&path)?;
+    }
+    read_config(&path)
 }
 
-/// Reject context names that would escape `~/.nifictl/tokens/` when joined
-/// into a path: separators (`/`, `\`), `..` segments, or NUL bytes. Empty
-/// names are also rejected (would resolve to the tokens dir itself).
-pub(crate) fn validate_context_name(name: &str) -> Result<(), error::CliError> {
+/// The context name used for the token cache: `--context`, then the
+/// config's `current_context`, then `default`.
+fn resolve_context_name(cfg: Option<&Config>, name: Option<&str>) -> Result<String, CliError> {
+    let resolved = name
+        .or_else(|| cfg.and_then(|c| c.current_context.as_deref()))
+        .unwrap_or("default");
+    validate_context_name(resolved)?;
+    Ok(resolved.to_string())
+}
+
+/// Reject context names that cannot be used as a file name in
+/// `~/.nifictl/tokens/`: empty names, `.`, `..`, and names with a path
+/// separator or NUL byte.
+pub(crate) fn validate_context_name(name: &str) -> Result<(), CliError> {
     if name.is_empty() {
-        return Err(error::CliError::User(
-            "context name must not be empty".to_string(),
-        ));
+        return Err(CliError::User("context name must not be empty".to_string()));
     }
     if name.contains('/')
         || name.contains('\\')
         || name.contains('\0')
-        || name.split(['/', '\\']).any(|seg| seg == "..")
         || name == ".."
         || name == "."
     {
-        return Err(error::CliError::User(format!(
+        return Err(CliError::User(format!(
             "invalid context name '{name}': must not contain '/', '\\\\', '..', or NUL"
         )));
     }
     Ok(())
 }
 
-/// Find a context by name, or return the active context from config.
-fn resolve_context<'a>(
-    cfg: &'a Option<config::Config>,
-    name: Option<&str>,
-) -> Result<Option<&'a config::Context>, error::CliError> {
-    let Some(config) = cfg else {
-        return Ok(None);
+/// Find the context named by `--context`, or else the active one.
+fn resolve_context(cfg: Option<Config>, globals: &GlobalArgs) -> Result<Option<Context>, CliError> {
+    let Some(name) = globals.context.as_deref() else {
+        return Ok(cfg.and_then(|c| {
+            let name = c.current_context?;
+            c.contexts.into_iter().find(|ctx| ctx.name == name)
+        }));
     };
-
-    if let Some(n) = name {
-        return config.find_context(n).map(Some).ok_or_else(|| {
-            error::CliError::User(format!("context '{n}' not found in config file"))
-        });
-    }
-
-    Ok(config.active_context())
+    cfg.and_then(|c| c.contexts.into_iter().find(|ctx| ctx.name == name))
+        .map(Some)
+        .ok_or_else(|| {
+            CliError::User(format!(
+                "context '{name}' not found in config file {}",
+                config_path(globals).display()
+            ))
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// B3: context names must be safe to concatenate into a path under
-    /// `~/.nifictl/tokens/`. Anything that could escape (path separators,
-    /// `..`, NUL) is rejected at command entry, before any filesystem call.
     #[test]
     fn validate_context_name_rejects_path_traversal() {
         for bad in [
@@ -645,7 +450,7 @@ mod tests {
             let err = validate_context_name(bad)
                 .err()
                 .unwrap_or_else(|| panic!("expected rejection for {bad:?}"));
-            assert!(matches!(err, error::CliError::User(_)));
+            assert!(matches!(err, CliError::User(_)));
         }
     }
 

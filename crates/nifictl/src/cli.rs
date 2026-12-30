@@ -1,10 +1,9 @@
-//! clap CLI definitions for `nifictl`.
+//! clap definitions for `nifictl`.
 //!
-//! The top-level `Cli` struct, the `Commands` enum (with every generated
-//! resource listed explicitly — see the note in `AGENTS.md` about the
-//! `flow` name collision with porcelain), and the accompanying `*Command`
-//! / `*Args` structs all live here. The resource dispatch lives in
-//! `crate::dispatch`; this module only describes the parse surface.
+//! This module only describes what can be parsed. [`crate::dispatch`] runs
+//! the commands. `Commands` lists every generated resource explicitly,
+//! because the hand-written `flow` commands share a name with a generated
+//! resource (see `AGENTS.md`).
 
 use std::path::PathBuf;
 
@@ -32,6 +31,16 @@ const LONG_VERSION: &str = concat!(
     about = "CLI tool for Apache NiFi 2.x",
 )]
 pub(crate) struct Cli {
+    #[command(flatten)]
+    pub(crate) globals: GlobalArgs,
+
+    #[command(subcommand)]
+    pub(crate) command: Commands,
+}
+
+/// Flags accepted by every command.
+#[derive(clap::Args)]
+pub(crate) struct GlobalArgs {
     /// Path to the config file
     #[arg(long, env = "NIFICTL_CONFIG", global = true)]
     pub(crate) config: Option<PathBuf>,
@@ -44,8 +53,10 @@ pub(crate) struct Cli {
     #[arg(long, env = "NIFI_URL", global = true)]
     pub(crate) url: Option<String>,
 
-    /// NiFi username (overrides context)
-    #[arg(long, env = "NIFI_USERNAME", global = true)]
+    // NIFI_USERNAME is read in `dispatch`, because clap does not tell a flag
+    // from an environment variable and the two rank differently.
+    /// NiFi username (overrides context) [env: NIFI_USERNAME]
+    #[arg(long, global = true)]
     pub(crate) username: Option<String>,
 
     /// Password for username/password authentication.
@@ -91,9 +102,6 @@ pub(crate) struct Cli {
     /// Skip confirmation prompt on destructive commands
     #[arg(long = "yes", short = 'y', global = true)]
     pub(crate) yes: bool,
-
-    #[command(subcommand)]
-    pub(crate) command: Commands,
 }
 
 #[derive(clap::Subcommand)]
@@ -109,7 +117,7 @@ pub(crate) enum Commands {
     #[command(subcommand)]
     Config(ConfigCommand),
 
-    /// Operator porcelain — bulk state changes on a process group
+    /// Bulk state changes on a process group
     #[command(subcommand)]
     Ops(OpsCommand),
 
@@ -119,16 +127,9 @@ pub(crate) enum Commands {
         shell: clap_complete::Shell,
     },
 
-    // Generated resource subcommands — explicitly listed so we can
-    // substitute our own `Flow` wrapper (see `FlowCommand`). When the
-    // code generator adds a new tag, extend this list AND the matching
-    // arm in `crate::dispatch::run`.
-    //
-    // Porcelain commands (Login, Logout, Status, Config, Ops, Completions)
-    // are declared first so they appear at the top of `--help`; the
-    // generated resources follow in alphabetical order. clap derive does
-    // not support a "subcommand heading" inside the `Commands:` block,
-    // so the visual separation is purely declaration-order based.
+    // Generated resources, in alphabetical order. A new NiFi tag needs an
+    // entry here and an arm in `crate::dispatch::run`. The hand-written
+    // commands above come first so that `--help` lists them first.
     /// Manage Access resources
     #[command(name = "access")]
     Access {
@@ -365,10 +366,8 @@ pub(crate) struct FlowExportArgs {
     /// Source process group id
     pub(crate) pg_id: String,
     /// Output file path. Writes to stdout if omitted.
-    // `id` must differ from the global `Cli::output` arg id. The global has
-    // `global = true` so its `--output` propagates into every subcommand;
-    // without this distinct id, clap rejects duplicate registration even
-    // though the local long flag is `--output-file`.
+    // The global `--output` exists in every subcommand under the id `output`,
+    // so this argument needs an id of its own.
     #[arg(id = "flow_export_output", long = "output-file")]
     pub(crate) output: Option<PathBuf>,
     /// Include externally-referenced controller services in the snapshot
@@ -381,7 +380,7 @@ pub(crate) struct FlowExportArgs {
 
 #[derive(clap::Args)]
 pub(crate) struct FlowImportArgs {
-    /// Parent process group id — the new child PG will be created under this one
+    /// Parent process group id. The new child group is created under this one
     pub(crate) parent_pg_id: String,
     /// Snapshot file previously produced by `nifictl flow export`
     pub(crate) file: PathBuf,
@@ -392,7 +391,7 @@ pub(crate) struct FlowImportArgs {
 
 #[derive(clap::Args)]
 pub(crate) struct FlowReplaceArgs {
-    /// Target process group id — its contents will be overwritten
+    /// Target process group id. Its contents will be overwritten
     pub(crate) pg_id: String,
     /// Snapshot file previously produced by `nifictl flow export`
     pub(crate) file: PathBuf,

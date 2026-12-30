@@ -5,16 +5,9 @@
 //! * Non-TTY without `--yes` → error, no silent skip.
 //! * TTY → read one line from stdin, require exact `y`/`yes` (case-insensitive).
 //!
-//! ## Single canonical gate site (C10)
-//!
-//! [`run_for_ops`] and [`run_for_flow`] are the canonical gates for the
-//! `Commands::Ops` and `Commands::Flow` arms in `dispatch.rs`. They run
-//! BEFORE any network call and do not touch the client. Porcelain
-//! handlers (`porcelain::ops::stop_pg`, `disable_services`,
-//! `porcelain::flow::replace`) used to also call `confirm_destructive`
-//! defensively; that call was removed once the dispatch layer became
-//! the single owner of the gate, eliminating the `ctx_yes = CliCtx { yes: true, ..ctx }`
-//! workaround in dispatch.
+//! [`run_for_ops`] and [`run_for_flow`] are called by `dispatch` before any
+//! network call. The porcelain handlers do not ask again. Generated DELETE
+//! handlers call [`confirm_destructive`] themselves.
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
@@ -45,10 +38,10 @@ pub fn confirm_destructive(what: &str, ctx: &CliCtx) -> Result<(), CliError> {
         return Err(CliError::User(NON_INTERACTIVE_ERROR.to_string()));
     }
     let mut stderr = io::stderr();
-    write!(stderr, "{}", prompt_message(what)).map_err(CliError::Io)?;
-    stderr.flush().map_err(CliError::Io)?;
+    write!(stderr, "{}", prompt_message(what))?;
+    stderr.flush()?;
     let mut line = String::new();
-    stdin.lock().read_line(&mut line).map_err(CliError::Io)?;
+    stdin.lock().read_line(&mut line)?;
     let trimmed = line.trim().to_ascii_lowercase();
     if trimmed == "y" || trimmed == "yes" {
         Ok(())
@@ -57,40 +50,22 @@ pub fn confirm_destructive(what: &str, ctx: &CliCtx) -> Result<(), CliError> {
     }
 }
 
-/// Run the destructive-action gate for an [`OpsCommand`] arm.
-///
-/// Skips on `--dry-run` (no network call to gate) and on non-destructive
-/// variants. The single call site replaces the per-variant match block
-/// that used to live inline in `dispatch::run`'s `Commands::Ops` arm.
+/// Ask before a destructive `ops` command. A dry run needs no confirmation.
 pub fn run_for_ops(cmd: &OpsCommand, ctx: &CliCtx<'_>) -> Result<(), CliError> {
-    if ctx.dry_run {
-        return Ok(());
-    }
-    match cmd {
-        OpsCommand::StopPg { pg_id } => {
-            confirm_destructive(&porcelain::ops::stop_pg_what(pg_id), ctx)
-        }
-        OpsCommand::DisableServices { pg_id } => {
-            confirm_destructive(&porcelain::ops::disable_services_what(pg_id), ctx)
-        }
-        OpsCommand::StartPg { .. } | OpsCommand::EnableServices { .. } => Ok(()),
+    match porcelain::ops::confirmation(cmd) {
+        Some(what) if !ctx.dry_run => confirm_destructive(&what, ctx),
+        _ => Ok(()),
     }
 }
 
-/// Run the destructive-action gate for a [`FlowCommand`] arm.
-///
-/// Only `Replace` is destructive today. Skips on `--dry-run`. Generated
-/// flow subcommands (`FlowCommand::Generated`) are routed through
-/// `dispatch_resource` and never reach this helper.
+/// Ask before `flow replace`, the only destructive hand-written `flow`
+/// command. A dry run needs no confirmation.
 pub fn run_for_flow(cmd: &FlowCommand, ctx: &CliCtx<'_>) -> Result<(), CliError> {
-    if ctx.dry_run {
-        return Ok(());
-    }
     match cmd {
-        FlowCommand::Replace(args) => {
+        FlowCommand::Replace(args) if !ctx.dry_run => {
             confirm_destructive(&porcelain::flow::replace_what(&args.pg_id), ctx)
         }
-        FlowCommand::Export(_) | FlowCommand::Import(_) | FlowCommand::Generated(_) => Ok(()),
+        _ => Ok(()),
     }
 }
 
@@ -116,7 +91,6 @@ mod tests {
         );
     }
 
-    // Non-TTY behavior is exercised in `tests/cli_integration.rs` via a
-    // spawned process — here we only check the `--yes` and formatter paths
-    // because io::stdin().is_terminal() can't be faked in a unit test.
+    // The non-TTY path is covered in `tests/cli_integration.rs`, because
+    // is_terminal() cannot be faked in a unit test.
 }

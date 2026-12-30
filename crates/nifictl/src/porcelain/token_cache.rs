@@ -1,122 +1,184 @@
-//! Cached-token persistence for nifictl.
+//! The token cache written by `nifictl login`.
 //!
-//! `~/.nifictl/tokens/<context>` holds the JWT obtained by the most
-//! recent `nifictl login --context <context>`. Subsequent commands
-//! read it via [`read_cached_token`], skip the password round-trip
-//! when the JWT's `exp` claim is comfortably in the future, and fall
-//! back to a fresh `client.login(...)` otherwise.
-//!
-//! Token files are written by `porcelain::login::write_token_file`
-//! with mode `0o600`. This module reads only — writes happen in the
-//! `login` module to keep the write path's permission-handling and
-//! diagnostics in one place.
+//! `~/.nifictl/tokens/<context>` holds a token together with the server and
+//! user it was issued for. It is reused only for that exact pair, so a token
+//! never reaches another server and never acts for another user.
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use serde::{Deserialize, Serialize};
+
 use crate::jwt;
 
-/// Treat tokens as stale if `exp` is within this window of `now`.
-/// Re-authentication takes a sub-second round-trip; a 60s skew avoids
-/// the rare case where the cached token expires while the request is
-/// in flight.
+/// Tokens that expire within this window count as expired, so that a token
+/// does not run out while a request is in flight.
 const FRESHNESS_SKEW: Duration = Duration::from_secs(60);
 
-/// Resolve the on-disk cache path for a given context name.
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    url: String,
+    username: String,
+    token: String,
+}
+
+/// `https://nifi/` and `https://nifi` are the same server.
+fn normalize_url(url: &str) -> &str {
+    url.trim_end_matches('/')
+}
+
+/// The cache file for a context.
 ///
-/// `context_name` is assumed to have already been validated by
-/// [`crate::dispatch::validate_context_name`] (which is called for every
-/// context-name resolution at command entry). The `debug_assert!` here is
-/// defence-in-depth so a future caller that bypasses dispatch trips a
-/// debug-build panic instead of silently writing outside `~/.nifictl/tokens/`.
+/// The name must have passed [`crate::dispatch::validate_context_name`],
+/// because it becomes part of the path.
 pub(crate) fn cache_path(context_name: &str) -> PathBuf {
     debug_assert!(
-        !context_name.is_empty()
-            && !context_name.contains('/')
-            && !context_name.contains('\\')
-            && !context_name.contains('\0')
-            && context_name != ".."
-            && context_name != ".",
+        crate::dispatch::validate_context_name(context_name).is_ok(),
         "cache_path called with unvalidated context name: {context_name:?}"
     );
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home)
-        .join(".nifictl")
+    crate::config::nifictl_dir()
         .join("tokens")
         .join(context_name)
 }
 
-/// Read a JWT from `path`. Returns `None` if the file is missing,
-/// unreadable, or empty. Used both by [`read_cached_token`] (which
-/// resolves the path from `HOME`) and by tests that pass a tempdir
-/// path directly.
-pub(crate) fn read_cached_token_at(path: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    let token = raw.trim();
-    if token.is_empty() {
-        return None;
-    }
-    Some(token.to_string())
+/// Return the cached token if it was issued to `username` by the server at
+/// `url` and is still valid for a while. Anything else is a cache miss,
+/// including files written by versions that stored only the token.
+pub(crate) fn read(path: &Path, url: &str, username: &str) -> Option<String> {
+    let entry: Entry = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let matches = entry.url == normalize_url(url) && entry.username == username;
+    (matches && is_token_fresh(&entry.token, SystemTime::now())).then_some(entry.token)
 }
 
-/// Read the cached token for `context_name`. Returns `None` if the
-/// file is missing, unreadable, or empty. Callers should follow up
-/// with [`is_token_fresh`] before installing the token.
-pub(crate) fn read_cached_token(context_name: &str) -> Option<String> {
-    read_cached_token_at(&cache_path(context_name))
+/// Write the cache file. On Unix only the owner can read it, from the moment
+/// it is created.
+pub(crate) fn write(path: &Path, url: &str, username: &str, token: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Not fatal: the file itself is private as well.
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // `mode` above has no effect on a file that already existed.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    let entry = Entry {
+        url: normalize_url(url).to_string(),
+        username: username.to_string(),
+        token: token.to_string(),
+    };
+    file.write_all(serde_json::to_string(&entry)?.as_bytes())
 }
 
-/// `true` if the JWT's `exp` claim is at least [`FRESHNESS_SKEW`]
-/// seconds in the future relative to `now`. Returns `false` for
-/// malformed tokens, missing `exp`, or already-expired tokens.
-pub(crate) fn is_token_fresh(token: &str, now: SystemTime) -> bool {
-    match jwt::expiry_remaining(token, now) {
-        Some(remaining) => remaining > FRESHNESS_SKEW,
-        None => false,
+/// Delete the cache file. Returns `false` if there was none.
+pub(crate) fn remove(path: &Path) -> io::Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io::Error::new(
+            e.kind(),
+            format!("cannot delete cached token {}: {e}", path.display()),
+        )),
     }
+}
+
+/// `true` if the token's `exp` claim is more than [`FRESHNESS_SKEW`] away.
+/// Tokens without a readable `exp` are never fresh.
+fn is_token_fresh(token: &str, now: SystemTime) -> bool {
+    jwt::expiry_remaining(token, now).is_some_and(|remaining| remaining > FRESHNESS_SKEW)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use crate::test_support::jwt_expiring_at;
     use std::time::UNIX_EPOCH;
 
-    fn jwt_with_exp(exp_secs: i64) -> String {
-        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256"}"#);
-        let payload = URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{exp_secs}}}"#));
-        let sig = URL_SAFE_NO_PAD.encode(b"sig");
-        format!("{header}.{payload}.{sig}")
+    const URL: &str = "https://nifi:8443";
+
+    fn fresh_token() -> String {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        jwt_expiring_at(now.as_secs() as i64 + 3600)
     }
 
     #[test]
-    fn fresh_token_is_fresh() {
-        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let in_one_hour = 1_700_000_000 + 3600;
-        let token = jwt_with_exp(in_one_hour);
-        assert!(is_token_fresh(&token, now));
+    fn read_requires_the_same_url_and_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tokens/ctx");
+        let token = fresh_token();
+        write(&path, "https://nifi:8443/", "admin", &token).unwrap();
+
+        assert_eq!(read(&path, URL, "admin"), Some(token.clone()));
+        assert_eq!(read(&path, "https://nifi:8443/", "admin"), Some(token));
+        assert_eq!(read(&path, "https://other:8443", "admin"), None);
+        assert_eq!(read(&path, "http://nifi:8443", "admin"), None);
+        assert_eq!(read(&path, URL, "bob"), None);
+        assert_eq!(read(&path, URL, "Admin"), None);
     }
 
     #[test]
-    fn token_within_skew_is_not_fresh() {
-        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let in_thirty_seconds = 1_700_000_000 + 30; // < 60s skew
-        let token = jwt_with_exp(in_thirty_seconds);
-        assert!(!is_token_fresh(&token, now));
+    fn missing_raw_and_expired_entries_are_misses() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ctx");
+        assert_eq!(read(&path, URL, "admin"), None);
+        std::fs::write(&path, fresh_token()).unwrap();
+        assert_eq!(read(&path, URL, "admin"), None);
+        write(&path, URL, "admin", &jwt_expiring_at(1)).unwrap();
+        assert_eq!(read(&path, URL, "admin"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_is_private_even_if_it_existed_before() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ctx");
+
+        write(&path, URL, "admin", "a-long-first-token").unwrap();
+        assert_eq!(mode(&path), 0o600);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write(&path, URL, "admin", "t").unwrap();
+        assert_eq!(mode(&path), 0o600);
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.ends_with("\"token\":\"t\"}"), "{content}");
     }
 
     #[test]
-    fn expired_token_is_not_fresh() {
-        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let past = 1_700_000_000 - 60;
-        let token = jwt_with_exp(past);
-        assert!(!is_token_fresh(&token, now));
+    fn remove_reports_whether_a_file_existed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ctx");
+        assert!(!remove(&path).unwrap());
+        std::fs::write(&path, "x").unwrap();
+        assert!(remove(&path).unwrap());
+        assert!(!path.exists());
     }
 
     #[test]
-    fn malformed_token_is_not_fresh() {
+    fn freshness_needs_more_than_the_skew() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let token = |offset: i64| jwt_expiring_at(1_700_000_000 + offset);
+        assert!(is_token_fresh(&token(3600), now));
+        assert!(!is_token_fresh(&token(30), now));
+        assert!(!is_token_fresh(&token(-60), now));
         assert!(!is_token_fresh("garbage", now));
     }
 }

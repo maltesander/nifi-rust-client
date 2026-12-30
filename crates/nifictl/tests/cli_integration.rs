@@ -803,8 +803,11 @@ password_env = "TEST_NIFI_PW"
         token_path.exists(),
         "token file should exist at {token_path:?}",
     );
-    let token = std::fs::read_to_string(&token_path).unwrap();
-    assert_eq!(token, "eyJhbGciOiJSUzI1NiJ9.jwt.sig");
+    let entry: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&token_path).unwrap()).unwrap();
+    assert_eq!(entry["token"], "eyJhbGciOiJSUzI1NiJ9.jwt.sig");
+    assert_eq!(entry["username"], "admin");
+    assert_eq!(entry["url"], mock.uri());
 }
 
 /// 403 from the server must render the forbidden hint directing the

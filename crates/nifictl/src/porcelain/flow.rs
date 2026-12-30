@@ -129,9 +129,7 @@ pub async fn import(
         )
         .await?;
 
-    let value = serde_json::to_value(&entity)
-        .map_err(|e| CliError::User(format!("serialization error: {e}")))?;
-    Ok(CliOutput::Single(value))
+    CliOutput::from_entity(&entity)
 }
 
 /// Short prompt description, shared with main.rs's pre-client confirm gate.
@@ -244,9 +242,7 @@ pub async fn replace(
         )));
     }
 
-    let value = serde_json::to_value(&entity)
-        .map_err(|e| CliError::User(format!("serialization error: {e}")))?;
-    Ok(CliOutput::Single(value))
+    CliOutput::from_entity(&entity)
 }
 
 #[cfg(test)]

@@ -138,13 +138,6 @@ impl Config {
         self.contexts.iter().find(|c| c.name == name)
     }
 
-    /// Return the active context, as determined by `current_context`.
-    pub fn active_context(&self) -> Option<&Context> {
-        self.current_context
-            .as_deref()
-            .and_then(|name| self.find_context(name))
-    }
-
     /// Validate the config.
     ///
     /// - Refuses plaintext `password` or `token` fields by default, returning
@@ -208,9 +201,14 @@ impl Config {
 
     /// Return the default config file path: `$HOME/.nifictl/config.toml`.
     pub fn default_path() -> PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home).join(".nifictl").join("config.toml")
+        nifictl_dir().join("config.toml")
     }
+}
+
+/// The directory for the config file and the token cache: `$HOME/.nifictl`.
+pub(crate) fn nifictl_dir() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(home).join(".nifictl")
 }
 
 /// Returns `true` if the file at `path` exists and is world- or

@@ -1,72 +1,64 @@
-use crate::client_factory::ResolvedParams;
+//! `nifictl login` and `nifictl logout`.
+
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use crate::client_factory::{ResolvedAuth, ResolvedParams};
 use crate::error::CliError;
 use crate::jwt;
 use crate::porcelain::token_cache;
-use std::time::{Duration, SystemTime};
 
-const EXPIRY_WARNING_THRESHOLD: Duration = Duration::from_secs(24 * 3600);
+/// Warn if a new token expires sooner than this. NiFi limits tokens to 12
+/// hours, so the threshold has to stay well below that.
+const EXPIRY_WARNING_THRESHOLD: Duration = Duration::from_secs(3600);
 
-/// Format `"warning: token expires in Xh Ym"` for a remaining duration.
-fn format_expiry_warning(remaining: Duration) -> String {
-    let total_minutes = remaining.as_secs() / 60;
-    let hours = total_minutes / 60;
-    let minutes = total_minutes % 60;
-    format!("warning: token expires in {hours}h {minutes}m")
-}
-
-/// Return the warning line for a token if expiry is below the threshold,
-/// or `None` if it is not. Silent on malformed tokens.
+/// The warning for a token that expires soon. `None` if it lasts long enough
+/// or its expiry cannot be read.
 fn expiry_warning_for(token: &str, now: SystemTime) -> Option<String> {
     let remaining = jwt::expiry_remaining(token, now)?;
-    if remaining < EXPIRY_WARNING_THRESHOLD {
-        Some(format_expiry_warning(remaining))
-    } else {
-        None
-    }
+    (remaining < EXPIRY_WARNING_THRESHOLD)
+        .then(|| format!("warning: token expires in {}m", remaining.as_secs() / 60))
 }
 
-/// Write the cached token to disk at `path`. On Unix, sets the file's
-/// permissions to `0o600` after write so a multi-user system does not
-/// expose the JWT. On non-Unix platforms the umask applies.
-pub(crate) fn write_token_file(path: &std::path::Path, token: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            // Best-effort on parent dir — don't fail login if the dir already
-            // exists with different perms.
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+/// Authenticate and cache the token in `cache_file`.
+///
+/// Only password auth has something to cache. For token and mTLS auth this
+/// checks that the server accepts the credentials.
+pub async fn login(params: &ResolvedParams, cache_file: &Path) -> Result<(), CliError> {
+    let client = params.connect().await?;
+    let url = &params.target.url;
+    match &params.auth {
+        ResolvedAuth::Password { username, .. } => {
+            if let Some(token) = client.token().await {
+                token_cache::write(cache_file, url, username, &token)?;
+                eprintln!("Logged in to {url} (token cached)");
+                if let Some(warning) = expiry_warning_for(&token, SystemTime::now()) {
+                    eprintln!("{warning}");
+                }
+            }
         }
+        auth => eprintln!("{}", nothing_cached_message(auth, url)),
     }
-    std::fs::write(path, token)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    if let Some(version) = client.detected_version() {
+        eprintln!("NiFi version: {version}");
     }
     Ok(())
 }
 
-pub async fn login(params: &ResolvedParams, context_name: &str) -> Result<(), CliError> {
-    let client = params.build_client().await?;
-    if let Some(token) = client.token().await {
-        write_token_file(&token_cache::cache_path(context_name), &token)?;
-        eprintln!("Logged in to {} (token cached)", params.url);
-        if let Some(version) = client.detected_version() {
-            eprintln!("NiFi version: {version}");
-        }
-        if let Some(msg) = expiry_warning_for(&token, SystemTime::now()) {
-            eprintln!("{msg}");
-        }
-    }
-    Ok(())
+fn nothing_cached_message(auth: &ResolvedAuth, url: &str) -> String {
+    let credential = match auth {
+        ResolvedAuth::Mtls { .. } => "client certificate",
+        ResolvedAuth::Token(_) | ResolvedAuth::Password { .. } => "token",
+    };
+    format!(
+        "{url} accepts the configured {credential}. It is sent with every command, \
+         so nothing was cached."
+    )
 }
 
+/// Delete the cached token of a context.
 pub fn logout(context_name: &str) -> Result<(), CliError> {
-    let path = token_cache::cache_path(context_name);
-    if path.exists() {
-        std::fs::remove_file(&path)?;
+    if token_cache::remove(&token_cache::cache_path(context_name))? {
         eprintln!("Logged out (token cleared for context '{context_name}')");
     } else {
         eprintln!("No cached token for context '{context_name}'");
@@ -77,86 +69,30 @@ pub fn logout(context_name: &str) -> Result<(), CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use std::time::{Duration, UNIX_EPOCH};
-
-    fn jwt_with_exp(exp_secs: i64) -> String {
-        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256"}"#);
-        let payload = URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{exp_secs}}}"#));
-        let sig = URL_SAFE_NO_PAD.encode(b"sig");
-        format!("{header}.{payload}.{sig}")
-    }
+    use crate::test_support::jwt_expiring_at;
+    use std::time::UNIX_EPOCH;
 
     #[test]
-    fn format_expiry_warning_rounds_to_hours_and_minutes() {
-        let msg = format_expiry_warning(Duration::from_secs(3 * 3600 + 42 * 60));
-        assert_eq!(msg, "warning: token expires in 3h 42m");
-    }
-
-    #[test]
-    fn format_expiry_warning_handles_under_an_hour() {
-        let msg = format_expiry_warning(Duration::from_secs(17 * 60));
-        assert_eq!(msg, "warning: token expires in 0h 17m");
-    }
-
-    #[test]
-    fn should_warn_when_under_threshold() {
+    fn warns_only_below_one_hour() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let in_five_hours = 1_700_000_000 + 5 * 3600;
-        let token = jwt_with_exp(in_five_hours);
-        let msg = expiry_warning_for(&token, now);
-        assert_eq!(msg.as_deref(), Some("warning: token expires in 5h 0m"));
-    }
-
-    #[test]
-    fn should_not_warn_beyond_threshold() {
-        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let in_48h = 1_700_000_000 + 48 * 3600;
-        let token = jwt_with_exp(in_48h);
-        assert!(expiry_warning_for(&token, now).is_none());
-    }
-
-    #[test]
-    fn should_not_warn_at_exact_threshold() {
-        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let exactly_24h = 1_700_000_000 + 24 * 3600;
-        let token = jwt_with_exp(exactly_24h);
-        assert!(expiry_warning_for(&token, now).is_none());
-    }
-
-    #[test]
-    fn should_not_warn_for_malformed_token() {
-        let now = UNIX_EPOCH;
-        assert!(expiry_warning_for("garbage", now).is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn token_file_is_written_with_mode_0o600() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("token");
-        super::write_token_file(&path, "jwt-payload").unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let warning =
+            |seconds: i64| expiry_warning_for(&jwt_expiring_at(1_700_000_000 + seconds), now);
         assert_eq!(
-            mode, 0o600,
-            "token file must be owner-read/write only, got {:o}",
-            mode
+            warning(17 * 60).as_deref(),
+            Some("warning: token expires in 17m")
         );
+        assert_eq!(warning(3600), None);
+        assert_eq!(warning(12 * 3600), None);
+        assert_eq!(expiry_warning_for("garbage", now), None);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn token_file_overwrite_resets_mode_to_0o600() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("token");
-        std::fs::write(&path, "old").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        super::write_token_file(&path, "new-jwt").unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new-jwt");
+    fn message_names_the_credential() {
+        let mtls = ResolvedAuth::Mtls {
+            identity_path: "id.pem".into(),
+        };
+        let message = nothing_cached_message(&mtls, "https://nifi");
+        assert!(message.contains("client certificate"), "{message}");
+        assert!(message.contains("nothing was cached"), "{message}");
     }
 }

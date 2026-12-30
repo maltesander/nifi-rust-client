@@ -11,6 +11,8 @@ mod output;
 mod porcelain;
 mod prompt;
 mod table;
+#[cfg(test)]
+mod test_support;
 mod wait_wire;
 
 // Include generated CLI code
@@ -30,7 +32,7 @@ use cli::Cli;
 async fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    let level = match cli.verbose {
+    let level = match cli.globals.verbose {
         0 => "warn",
         1 => "info",
         2 => "debug",
