@@ -429,3 +429,31 @@ fn only_the_enum_of_a_required_field_has_a_default() {
     assert!(types.contains("impl Default for ThingDtoKind"), "{types}");
     assert!(!types.contains("impl Default for ThingDtoState"), "{types}");
 }
+
+/// Only reachable after someone approved the change. The endpoint has to stay
+/// usable on the servers that do not know the parameter.
+#[test]
+fn param_that_became_required_stays_optional() {
+    let old = base().op("get", "/flow/list", "getList", json!({}));
+    let query = json!([{ "in": "query", "name": "must", "required": true,
+                         "schema": { "type": "string" } }]);
+    let new = base().op("get", "/flow/list", "getList", json!({ "query": query }));
+    let files = emit(&[("2.6.0", old), ("2.9.0", new)]);
+    assert!(files["api/flow.rs"].contains("must: Option<&str>"));
+}
+
+#[test]
+#[should_panic(expected = "NAMING_OVERRIDES")]
+fn moved_endpoint_with_the_same_name_stops() {
+    let old = base().op("get", "/flow/old", "getX", json!({}));
+    let new = base().op("get", "/flow/new", "getX", json!({}));
+    emit(&[("2.6.0", old), ("2.9.0", new)]);
+}
+
+#[test]
+fn version_is_documented_without_a_summary() {
+    let mut new = base().op("get", "/flow/new", "getNew", json!({}));
+    new.paths["/flow/new"]["get"]["summary"] = Value::Null;
+    let files = emit(&[("2.6.0", base()), ("2.9.0", new)]);
+    assert!(files["api/flow.rs"].contains("Since NiFi 2.9.0."));
+}

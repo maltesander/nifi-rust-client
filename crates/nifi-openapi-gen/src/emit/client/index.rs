@@ -144,6 +144,11 @@ impl<'a> VersionIndex<'a> {
     ) -> IndexedEndpoint<'a> {
         let (_, newest) = declared.last().expect("an indexed endpoint has a spec");
         let mut endpoint = (*newest).clone();
+        // The documentation starts with the summary.
+        if endpoint.doc.is_none() {
+            let call = format!("`{} {}`", endpoint.method.as_str(), endpoint.path);
+            endpoint.doc = Some(call);
+        }
         let mut param_versions: BTreeMap<String, VersionSet> = BTreeMap::new();
         for (version, older) in declared.iter().rev() {
             for param in &older.query_params {
@@ -152,11 +157,18 @@ impl<'a> VersionIndex<'a> {
                     .or_default()
                     .insert(version);
                 if !endpoint.query_params.iter().any(|p| p.name == param.name) {
-                    let mut removed = param.clone();
-                    removed.required = false;
-                    endpoint.query_params.push(removed);
+                    endpoint.query_params.push(param.clone());
                 }
             }
+        }
+        // A parameter that some version does not have or require must be possible to
+        // leave out.
+        for param in &mut endpoint.query_params {
+            param.required = declared.iter().all(|(_, ep)| {
+                ep.query_params
+                    .iter()
+                    .any(|p| p.name == param.name && p.required)
+            });
         }
         param_versions.retain(|_, set| set != versions);
 

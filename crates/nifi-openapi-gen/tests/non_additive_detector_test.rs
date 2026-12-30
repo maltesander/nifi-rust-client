@@ -3,8 +3,8 @@ use nifi_openapi_gen::content_type::ResponseBodyKind;
 use nifi_openapi_gen::non_additive_detector::{NonAdditiveChange, check};
 use nifi_openapi_gen::non_additive_overrides::{NonAdditiveOverride, NonAdditiveOverrides};
 use nifi_openapi_gen::parser::{
-    ApiSpec, Endpoint, Field, FieldType, HttpMethod, QueryParam, QueryParamType, RequestBodyKind,
-    TagGroup, TypeDef, TypeKind, load,
+    ApiSpec, Endpoint, Field, FieldType, HeaderParam, HttpMethod, QueryParam, QueryParamType,
+    RequestBodyKind, TagGroup, TypeDef, TypeKind, load,
 };
 use nifi_openapi_gen::util::discover_spec_versions;
 
@@ -683,4 +683,59 @@ fn allows_ignores_replacement() {
         replaced_by: Some("detailed".to_string()),
     });
     assert!(overrides.allows(&change));
+}
+
+/// A changed parameter changes the signature of the method for all versions.
+#[test]
+fn reports_changed_and_new_required_params() {
+    fn endpoint(spec: &mut ApiSpec) -> &mut Endpoint {
+        &mut spec.tags[0].endpoints[0]
+    }
+    let param = |required: bool| QueryParam {
+        name: "extra".to_string(),
+        rust_name: "extra".to_string(),
+        required,
+        ty: QueryParamType::Str,
+        enum_type_name: None,
+        doc: None,
+    };
+    let header = |required: bool| HeaderParam {
+        name: "Range".to_string(),
+        rust_name: "range".to_string(),
+        required,
+        doc: None,
+    };
+    let changes = [
+        single_endpoint_change(|s| endpoint(s).query_params[0].required = true),
+        single_endpoint_change(|s| endpoint(s).query_params[0].ty = QueryParamType::I32),
+        single_endpoint_change(|s| endpoint(s).query_params.push(param(true))),
+        single_endpoint_change(|s| endpoint(s).header_params.push(header(false))),
+    ];
+    for change in changes {
+        assert_eq!(change.rule_name(), "ParamChanged", "{change:?}");
+    }
+
+    // A new optional query param is the usual way in which NiFi extends an endpoint.
+    let old = make_spec_with_endpoints(vec![about_endpoint()]);
+    let mut new = old.clone();
+    endpoint(&mut new).query_params.push(param(false));
+    let canonical = canonicalize(&[("2.6.0".to_string(), old)]);
+    assert_eq!(check(&canonical, "2.7.2", &new), []);
+}
+
+#[test]
+fn query_param_enum_may_only_gain_values() {
+    let with_values = |values: &[&str]| {
+        let mut ep = about_endpoint();
+        let values = values.iter().map(|v| v.to_string()).collect();
+        ep.query_params[0].ty = QueryParamType::Enum(values);
+        make_spec_with_endpoints(vec![ep])
+    };
+    let canonical = canonicalize(&[("2.6.0".to_string(), with_values(&["A", "B"]))]);
+    assert_eq!(
+        check(&canonical, "2.7.2", &with_values(&["A", "B", "C"])),
+        []
+    );
+    let changes = check(&canonical, "2.7.2", &with_values(&["A"]));
+    assert_eq!(changes.len(), 1, "{changes:?}");
 }

@@ -59,6 +59,13 @@ pub enum NonAdditiveOverride {
         /// Name of the method, field or parameter that took over, for the docs.
         replaced_by: Option<String>,
     },
+    ParamChanged {
+        method: HttpMethod,
+        path: String,
+        /// Location and name, for example `query verbose`.
+        param: String,
+        reason: String,
+    },
     RequestTypeChanged {
         method: HttpMethod,
         path: String,
@@ -149,6 +156,7 @@ impl NonAdditiveOverride {
             | Self::EnumVariantRemoved { reason, .. }
             | Self::TypeKindChanged { reason, .. }
             | Self::EndpointTagChanged { reason, .. }
+            | Self::ParamChanged { reason, .. }
             | Self::RequestTypeChanged { reason, .. }
             | Self::ResponseTypeChanged { reason, .. } => reason.clear(),
         }
@@ -165,6 +173,7 @@ impl NonAdditiveOverride {
             | Self::TypeKindChanged { reason, .. }
             | Self::EndpointTagChanged { reason, .. }
             | Self::QueryParamRemoved { reason, .. }
+            | Self::ParamChanged { reason, .. }
             | Self::RequestTypeChanged { reason, .. }
             | Self::ResponseTypeChanged { reason, .. } => reason,
         }
@@ -197,6 +206,12 @@ impl std::fmt::Display for NonAdditiveOverride {
                 param,
                 ..
             } => write!(f, "QueryParamRemoved {} {path} {param}", method.as_str()),
+            Self::ParamChanged {
+                method,
+                path,
+                param,
+                ..
+            } => write!(f, "ParamChanged {} {path} {param}", method.as_str()),
             Self::RequestTypeChanged { method, path, .. } => {
                 write!(f, "RequestTypeChanged {} {path}", method.as_str())
             }

@@ -60,6 +60,7 @@ fn emit_tag(
     endpoints: &[&IndexedEndpoint<'_>],
 ) -> String {
     let name = &tag.struct_name;
+    check_method_names(&tag.tag, endpoints);
     let mut out = format!(
         "use crate::{{NifiClient, NifiError}};\n\n\
          /// Methods of the {} API.\n\
@@ -80,4 +81,22 @@ fn emit_tag(
     }
     out.push_str("}\n");
     out
+}
+
+/// Panics if two endpoints of a tag have the same method name. The parser has
+/// checked this within each version. Here they come from different ones.
+fn check_method_names(tag: &str, endpoints: &[&IndexedEndpoint<'_>]) {
+    let mut paths: BTreeMap<&str, String> = BTreeMap::new();
+    for indexed in endpoints {
+        let ep = &indexed.endpoint;
+        let call = format!("{} {}", ep.method.as_str(), ep.path);
+        if let Some(other) = paths.insert(&ep.fn_name, call.clone()) {
+            panic!(
+                "nifi-openapi-gen: `{other}` and `{call}` in tag {tag} exist in different NiFi \
+                 versions and would both become the method `{}`. Give one of them another name \
+                 in NAMING_OVERRIDES in naming_overrides.rs.",
+                ep.fn_name
+            );
+        }
+    }
 }

@@ -8,12 +8,14 @@
 //!
 //! [`NonAdditiveOverrides::approved`]: crate::non_additive_overrides::NonAdditiveOverrides::approved
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::canonical::CanonicalSpec;
 use crate::emit::common::response_return_type;
 use crate::non_additive_overrides::NonAdditiveOverride;
-use crate::parser::{ApiSpec, Endpoint, Field, FieldType, HttpMethod, TypeDef, TypeKind};
+use crate::parser::{
+    ApiSpec, Endpoint, Field, FieldType, HttpMethod, QueryParamType, TypeDef, TypeKind,
+};
 
 /// Returns `true` if the `spec` field type is a compatible evolution
 /// of the `canonical` field type. Compatible means:
@@ -89,6 +91,17 @@ pub enum NonAdditiveChange {
         param: String,
         previous_versions: Vec<String>,
         missing_in: String,
+    },
+    /// A query parameter, header or form field changed, or a new one appeared that
+    /// servers of older versions cannot be asked to accept.
+    ParamChanged {
+        method: HttpMethod,
+        path: String,
+        param: String,
+        from: String,
+        to: String,
+        previous_versions: Vec<String>,
+        changed_in: String,
     },
     RequestTypeChanged {
         method: HttpMethod,
@@ -267,6 +280,105 @@ fn describe_request(ep: &Endpoint) -> String {
     }
 }
 
+/// What the signature of a method says about a parameter.
+#[derive(Clone, PartialEq)]
+struct ParamShape {
+    required: bool,
+    ty: String,
+    enum_values: Vec<String>,
+}
+
+impl ParamShape {
+    /// Whether callers written for `self` still work with `new`.
+    fn accepts(&self, new: &Self) -> bool {
+        self.required == new.required
+            && self.ty == new.ty
+            && self.enum_values.iter().all(|v| new.enum_values.contains(v))
+    }
+}
+
+impl std::fmt::Display for ParamShape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let required = if self.required {
+            "required"
+        } else {
+            "optional"
+        };
+        write!(f, "{required} {}", self.ty)?;
+        if !self.enum_values.is_empty() {
+            write!(f, " ({})", self.enum_values.join(", "))?;
+        }
+        Ok(())
+    }
+}
+
+/// All parameters except those in the path, by location and name.
+fn param_shapes(ep: &Endpoint) -> BTreeMap<String, ParamShape> {
+    let query = ep.query_params.iter().map(|p| {
+        let (ty, enum_values) = match &p.ty {
+            QueryParamType::Enum(values) => ("enum".to_string(), values.clone()),
+            QueryParamType::Str
+            | QueryParamType::Bool
+            | QueryParamType::I32
+            | QueryParamType::I64
+            | QueryParamType::F64 => (format!("{:?}", p.ty), Vec::new()),
+        };
+        (format!("query {}", p.name), p.required, ty, enum_values)
+    });
+    let headers = ep.header_params.iter().map(|p| {
+        let name = format!("header {}", p.name);
+        (name, p.required, "Str".to_string(), Vec::new())
+    });
+    let form = ep.multipart_fields.iter().map(|p| {
+        let name = format!("form field {}", p.name);
+        (name, p.required, format!("{:?}", p.ty), Vec::new())
+    });
+    query
+        .chain(headers)
+        .chain(form)
+        .map(|(name, required, ty, enum_values)| {
+            let shape = ParamShape {
+                required,
+                ty,
+                enum_values,
+            };
+            (name, shape)
+        })
+        .collect()
+}
+
+/// Parameters that differ from their last declaration, as name, old and new shape.
+///
+/// New optional query parameters are fine, because the client checks the server
+/// version for them. Removed ones have a rule of their own.
+fn changed_params(previous: &[(&str, &Endpoint)], new: &Endpoint) -> Vec<(String, String, String)> {
+    let mut old: BTreeMap<String, ParamShape> = BTreeMap::new();
+    for (_, ep) in previous {
+        old.extend(param_shapes(ep));
+    }
+    let new = param_shapes(new);
+    let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    names
+        .into_iter()
+        .filter(|name| match (old.get(*name), new.get(*name)) {
+            (Some(old), Some(new)) => !old.accepts(new),
+            (Some(_), None) => !name.starts_with("query "),
+            (None, Some(new)) => new.required || !name.starts_with("query "),
+            (None, None) => false,
+        })
+        .map(|name| {
+            let describe = |shape: Option<&ParamShape>| {
+                shape.map_or("absent".to_string(), ParamShape::to_string)
+            };
+            (
+                name.clone(),
+                describe(old.get(name)),
+                describe(new.get(name)),
+            )
+        })
+        .collect()
+}
+
 /// Compare every known endpoint with the same endpoint in `spec`.
 fn check_endpoints(
     canonical: &CanonicalSpec,
@@ -327,6 +439,18 @@ fn check_endpoints(
             });
         }
 
+        for (param, from, to) in changed_params(&previous, new) {
+            out.push(NonAdditiveChange::ParamChanged {
+                method: method.clone(),
+                path: path.clone(),
+                param,
+                from,
+                to,
+                previous_versions: previous_versions.clone(),
+                changed_in: version.to_string(),
+            });
+        }
+
         let Some((_, latest)) = previous.last() else {
             continue;
         };
@@ -369,6 +493,7 @@ impl NonAdditiveChange {
             Self::TypeKindChanged { .. } => "TypeKindChanged",
             Self::EndpointTagChanged { .. } => "EndpointTagChanged",
             Self::QueryParamRemoved { .. } => "QueryParamRemoved",
+            Self::ParamChanged { .. } => "ParamChanged",
             Self::RequestTypeChanged { .. } => "RequestTypeChanged",
             Self::ResponseTypeChanged { .. } => "ResponseTypeChanged",
         }
@@ -431,6 +556,17 @@ impl NonAdditiveChange {
                 reason,
                 replaced_by: None,
             },
+            Self::ParamChanged {
+                method,
+                path,
+                param,
+                ..
+            } => NonAdditiveOverride::ParamChanged {
+                method,
+                path,
+                param,
+                reason,
+            },
             Self::RequestTypeChanged { method, path, .. } => {
                 NonAdditiveOverride::RequestTypeChanged {
                     method,
@@ -462,6 +598,12 @@ impl NonAdditiveChange {
                 param,
                 ..
             } => format!("{} {path}?{param}", method.as_str()),
+            Self::ParamChanged {
+                method,
+                path,
+                param,
+                ..
+            } => format!("{} {path}, {param}", method.as_str()),
             Self::TypeRemoved { type_name, .. } | Self::TypeKindChanged { type_name, .. } => {
                 type_name.clone()
             }
@@ -533,6 +675,13 @@ impl NonAdditiveChange {
                 changed_in,
                 ..
             }
+            | Self::ParamChanged {
+                from,
+                to,
+                previous_versions,
+                changed_in,
+                ..
+            }
             | Self::RequestTypeChanged {
                 from,
                 to,
@@ -562,8 +711,8 @@ impl NonAdditiveChange {
              location: {location}\n  \
              from:     {from}\n  \
              to:       {to}\n\n  \
-             Dynamic mode merges all supported versions and assumes that NiFi only ever\n  \
-             adds to its API. This change needs a human decision.\n\n  \
+             The client merges all supported versions, and older servers have to keep\n  \
+             working. This change needs a human decision.\n\n  \
              How to proceed:\n    \
              1. If the merged API should keep the old shape, add this entry to\n       \
                 NonAdditiveOverrides::approved in\n       \
