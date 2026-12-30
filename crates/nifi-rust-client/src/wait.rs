@@ -216,7 +216,8 @@ impl PollOutcome {
 /// Call `fetch` until `done` reports a final outcome or the timeout elapses.
 ///
 /// The timeout starts after `initial_delay`, so the delay does not shorten the
-/// polling window. The last sleep is cut to the remaining time.
+/// polling window. The last sleep is cut to the remaining time, and a request
+/// that is still running at the deadline is dropped.
 async fn poll_until<T, FetchFn, FetchFut>(
     config: &WaitConfig,
     operation: &str,
@@ -234,7 +235,12 @@ where
     let deadline = tokio::time::Instant::now() + config.timeout;
 
     loop {
-        let value = fetch().await?;
+        let Ok(value) = tokio::time::timeout_at(deadline, fetch()).await else {
+            return Err(NifiError::Timeout {
+                operation: operation.to_string(),
+            });
+        };
+        let value = value?;
         match done(&value) {
             PollOutcome::Ready => return Ok(value),
             PollOutcome::Failed(e) => return Err(e),

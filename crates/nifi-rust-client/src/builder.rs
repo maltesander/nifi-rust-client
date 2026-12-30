@@ -289,7 +289,10 @@ impl NifiClientBuilder {
             })?;
         }
 
+        // Following a redirect would send request bodies, including the login
+        // password, to whatever server the response names.
         let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .danger_accept_invalid_certs(self.danger_accept_invalid_certs);
 
         if let Some(d) = self.timeout {

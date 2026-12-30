@@ -25,6 +25,12 @@ const PROXIED_ENTITIES_CHAIN: HeaderName = HeaderName::from_static("x-proxiedent
 /// `Arc`, so `Arc::ptr_eq` tells whether the token was replaced.
 type TokenHandle = Arc<zeroize::Zeroizing<String>>;
 
+/// The last token refresh that failed because the credentials were rejected.
+struct FailedLogin {
+    at: tokio::time::Instant,
+    message: String,
+}
+
 /// Client for the Apache NiFi REST API.
 pub struct NifiClient {
     base_url: Url,
@@ -35,7 +41,7 @@ pub struct NifiClient {
     retry_policy: Option<crate::config::retry::RetryPolicy>,
     request_id_header: Option<String>,
     has_client_identity: bool,
-    auth_lock: Arc<tokio::sync::Mutex<()>>,
+    auth_lock: Arc<tokio::sync::Mutex<Option<FailedLogin>>>,
 }
 
 impl Clone for NifiClient {
@@ -89,7 +95,7 @@ impl NifiClient {
             retry_policy,
             request_id_header,
             has_client_identity,
-            auth_lock: Arc::new(tokio::sync::Mutex::new(())),
+            auth_lock: Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
 
@@ -186,7 +192,7 @@ impl NifiClient {
             }
         };
 
-        let token = resp.text().await.context(HttpSnafu)?;
+        let token = read_limited(resp).await.context(HttpSnafu)?;
         *self.token.write().await = Some(Arc::new(zeroize::Zeroizing::new(token)));
         tracing::info!("NiFi login successful for {username}");
         Ok(())
@@ -210,26 +216,45 @@ impl NifiClient {
     ///
     /// When several requests fail with 401 at once, only the first one to take the
     /// lock refreshes the token. The others see that the token changed and just
-    /// repeat their request.
+    /// repeat their request. If the credentials were rejected, the others return
+    /// the same error instead of trying them again.
     async fn with_auth_retry<T, F, Fut>(&self, f: F) -> Result<T, NifiError>
     where
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = Result<T, NifiError>>,
     {
         let token_before = self.token_handle().await;
+        let started = tokio::time::Instant::now();
 
         match f().await {
             Err(NifiError::Unauthorized { .. }) if self.auth_provider.is_some() => {
-                let _guard = self.auth_lock.lock().await;
+                let mut last_failure = self.auth_lock.lock().await;
                 let token_now = self.token_handle().await;
                 if token_handle_eq(&token_before, &token_now) {
+                    // Someone else tried while this request was running. Repeating a
+                    // wrong password for every request could lock the account.
+                    if let Some(failure) = &*last_failure
+                        && failure.at > started
+                    {
+                        return AuthSnafu {
+                            message: failure.message.clone(),
+                        }
+                        .fail();
+                    }
                     tracing::info!("received 401, refreshing token via auth provider");
-                    self.authenticate().await?;
+                    let result = self.authenticate().await;
+                    if let Err(NifiError::Auth { message }) = &result {
+                        *last_failure = Some(FailedLogin {
+                            at: tokio::time::Instant::now(),
+                            message: message.clone(),
+                        });
+                    }
+                    result?;
                 } else {
                     tracing::debug!("token already refreshed by concurrent task, skipping re-auth");
                 }
                 // Release the lock first, so repeated requests can run in parallel.
-                drop(_guard);
+                drop(last_failure);
                 f().await
             }
             other => other,
@@ -981,12 +1006,44 @@ async fn check_status(
     if status.is_success() || (accept_found && status == StatusCode::FOUND) {
         return Ok(resp);
     }
-    let body = resp.text().await.unwrap_or_else(|_| status.to_string());
+    if status.is_redirection() {
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+            .unwrap_or_default();
+        let message = format!(
+            "the server redirects to '{location}', but redirects are not followed; \
+             check the base URL"
+        );
+        tracing::warn!(method = %method, path, status = status.as_u16(), message = %truncate_for_log(&message), "NiFi API error");
+        return Err(api_error(status.as_u16(), message));
+    }
+    let body = read_limited(resp)
+        .await
+        .unwrap_or_else(|_| status.to_string());
     let logged_body = truncate_for_log(&body);
     tracing::debug!(method = %method, path, status = status.as_u16(), body = %logged_body, "NiFi API raw error body");
     let message = extract_error_message(&body);
     tracing::warn!(method = %method, path, status = status.as_u16(), message = %truncate_for_log(&message), "NiFi API error");
     Err(api_error(status.as_u16(), message))
+}
+
+/// Read at most 1 MiB of a body as text and ignore the rest.
+///
+/// For error messages and tokens, which are small. Without a limit, a broken
+/// server could fill the memory.
+async fn read_limited(mut resp: Response) -> reqwest::Result<String> {
+    const MAX: usize = 1024 * 1024;
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        let room = MAX - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        if body.len() == MAX {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 /// Shorten a response body for logging.

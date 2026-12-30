@@ -15,6 +15,7 @@ const PATH_SEGMENT: &AsciiSet = &CONTROLS
     .add(b'#')
     .add(b'%')
     .add(b'/')
+    .add(b';')
     .add(b'<')
     .add(b'>')
     .add(b'?')
@@ -71,6 +72,8 @@ mod tests {
         assert_eq!(encode_path_segment("a/b"), "a%2Fb");
         assert_eq!(encode_path_segment("a?b"), "a%3Fb");
         assert_eq!(encode_path_segment("a#b"), "a%23b");
+        // Servers may cut a segment at `;`, which would turn `..;x` into `..`.
+        assert_eq!(encode_path_segment("..;x"), "..%3Bx");
     }
 
     #[test]

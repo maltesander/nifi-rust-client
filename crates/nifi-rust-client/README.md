@@ -325,6 +325,11 @@ in chunks. See `examples/streaming_download.rs`.
 Retries only apply until the response starts. If the connection breaks during a streamed download,
 the stream ends with an error.
 
+## Redirects
+
+The client does not follow redirects, because that would send request bodies, including the login
+password, to another server. A redirect gives `NifiError::Api` with its status and target.
+
 ## Retry policy
 
 By default the client does not retry failed requests, except to refresh an expired token when an
