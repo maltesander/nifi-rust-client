@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -11,7 +12,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{nifictl, nifictl_in};
 use serde_json::{Value, json};
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{body_partial_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -91,6 +92,23 @@ fn stderr(output: &Output) -> String {
 
 fn assert_ok(output: &Output) {
     assert!(output.status.success(), "stderr: {}", stderr(output));
+}
+
+/// Run `cmd` with `input` piped to stdin.
+fn run_with_stdin(mut cmd: Command, input: &str) -> Output {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
 }
 
 /// Write a config with one password context named `ctx` for user `admin`.
@@ -607,6 +625,31 @@ async fn invalid_wait_timeout_is_refused_before_the_write() {
         assert!(stderr(&output).contains("invalid --wait-timeout 'soon'"));
     }
     assert_eq!(other_requests(&server).await, 0);
+}
+
+#[tokio::test]
+async fn wait_works_with_a_body_from_stdin() {
+    let server = nifi().await;
+    Mock::given(method("PUT"))
+        .and(path("/nifi-api/processors/p/run-status"))
+        .and(body_partial_json(json!({ "state": "RUNNING" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/nifi-api/processors/p"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "component": { "state": "RUNNING" } })),
+        )
+        .mount(&server)
+        .await;
+    let output = run_with_stdin(
+        with_token(&server, &["--wait", "processors", "update-run-status", "p"]),
+        r#"{"state":"RUNNING"}"#,
+    );
+    assert_ok(&output);
 }
 
 // ── --dry-run ──────────────────────────────────────────────────────────────
