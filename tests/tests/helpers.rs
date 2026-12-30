@@ -26,15 +26,19 @@ pub fn nifi_password() -> String {
     std::env::var("NIFI_PASSWORD").unwrap_or_else(|_| "adminpassword123".to_string())
 }
 
+/// Held while a test gets its token. NiFi limits the logins per second, so on a
+/// fresh server only the first test may log in and the others reuse its token.
+static TOKEN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub async fn logged_in_client() -> NifiClient {
+    let _guard = TOKEN.lock().await;
     let client = NifiClientBuilder::new(&nifi_url())
         .expect("failed to parse NiFi URL")
         .danger_accept_invalid_certs(true)
         .build()
         .expect("failed to build NiFi client");
 
-    // Reuse a cached token when multiple tests run concurrently to avoid hitting
-    // NiFi's rate limit on the login endpoint (HTTP 429 Too Many Requests).
+    // The file also covers the test binaries that run after this one.
     // Token path: /tmp/nifi_test_token_<url_hash>
     let token_path = {
         use std::collections::hash_map::DefaultHasher;
