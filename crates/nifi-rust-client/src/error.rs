@@ -186,19 +186,47 @@ impl NifiError {
         }
     }
 
-    /// True if this error is likely transient and worth retrying.
+    /// The server's message, for errors created from an HTTP status.
+    pub(crate) fn message(&self) -> Option<&str> {
+        match self {
+            Self::Unauthorized { message }
+            | Self::Forbidden { message }
+            | Self::NotFound { message }
+            | Self::Conflict { message }
+            | Self::Api { message, .. } => Some(message),
+            _ => None,
+        }
+    }
+
+    /// True if the failure is likely transient, so the same call may succeed later.
+    ///
+    /// This covers transport errors and the statuses 408, 429 and 5xx. It does
+    /// not cover responses that are not valid JSON for the expected type, or
+    /// requests that could not be built, because those fail the same way again.
+    ///
+    /// The method does not know which request failed. Before repeating a `POST`
+    /// yourself, consider that NiFi may already have processed it. See
+    /// [`RetryPolicy`](crate::config::retry::RetryPolicy) for the rule the client
+    /// applies.
     pub fn is_retryable(&self) -> bool {
         match self {
-            Self::Http { .. } => true,
+            Self::Http { source } => !source.is_builder() && !is_json_error(source),
             Self::Api { status, .. } => {
                 *status == SC_REQUEST_TIMEOUT
                     || *status == SC_TOO_MANY_REQUESTS
                     || SC_SERVER_ERROR_RANGE.contains(status)
             }
-            Self::Timeout { .. } => false,
             _ => false,
         }
     }
+}
+
+/// True if the response body arrived but did not match the expected JSON type.
+///
+/// `reqwest::Error::is_decode` alone is too broad, it also covers bodies that
+/// were cut off by a connection error.
+fn is_json_error(error: &reqwest::Error) -> bool {
+    std::error::Error::source(error).is_some_and(|s| s.is::<serde_json::Error>())
 }
 
 /// Create the appropriate typed error from an HTTP status code and message.

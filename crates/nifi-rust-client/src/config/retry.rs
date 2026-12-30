@@ -5,10 +5,22 @@ use std::time::Duration;
 
 /// Configuration for retrying transient errors with exponential backoff.
 ///
-/// When attached to an [`NifiClient`](crate::NifiClient) via
-/// [`NifiClientBuilder::retry_policy`](crate::NifiClientBuilder::retry_policy),
-/// HTTP helpers will automatically retry requests that fail with
-/// [retryable](crate::NifiError::is_retryable) errors.
+/// Set it with
+/// [`NifiClientBuilder::retry_policy`](crate::NifiClientBuilder::retry_policy).
+/// Without a policy the client does not retry, except once after refreshing an
+/// expired token.
+///
+/// # What is retried
+///
+/// - `GET`, `PUT` and `DELETE`: every
+///   [retryable](crate::NifiError::is_retryable) error, that is transport errors
+///   and the statuses 408, 429 and 5xx.
+/// - `POST`: only failures where NiFi has not processed the request, that is
+///   connection errors and the statuses 429 and 503. Repeating a `POST` after
+///   any other failure could create a component twice.
+///
+/// Responses that cannot be decoded and requests that cannot be built are never
+/// retried.
 ///
 /// # Example
 ///

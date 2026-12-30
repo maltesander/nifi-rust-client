@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::NifiError;
 use crate::config::auth::AuthProvider;
-use crate::error::{AuthSnafu, HttpSnafu};
+use crate::error::{AuthSnafu, HttpSnafu, api_error};
 
 /// `application/octet-stream` MIME type for binary upload bodies.
 const APPLICATION_OCTET_STREAM: &str = "application/octet-stream";
@@ -172,6 +172,13 @@ impl NifiClient {
     /// any API call returns [`NifiError::Unauthorized`]. Configure an
     /// [`AuthProvider`] on the builder to enable
     /// automatic token refresh on 401 responses.
+    ///
+    /// # Errors
+    ///
+    /// Rejected credentials are reported as [`NifiError::Auth`]. If NiFi is
+    /// temporarily unable to answer (408, 429 or 5xx), the error is
+    /// [`NifiError::Api`] with that status, which is
+    /// [retryable](NifiError::is_retryable).
     #[tracing::instrument(skip(self, username, password), fields(request_id = tracing::field::Empty))]
     pub async fn login(&self, username: &str, password: &str) -> Result<(), NifiError> {
         let method = Method::POST;
@@ -184,32 +191,14 @@ impl NifiClient {
             .await
             .context(HttpSnafu)?;
 
-        let status = resp.status();
-        tracing::debug!(
-            method = %method,
-            path = "/access/token",
-            status = status.as_u16(),
-            "NiFi API response"
-        );
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_else(|_| status.to_string());
-            tracing::debug!(
-                method = %method,
-                path = "/access/token",
-                status = status.as_u16(),
-                %body,
-                "NiFi API raw error body"
-            );
-            let message = extract_error_message(&body);
-            tracing::warn!(
-                method = %method,
-                path = "/access/token",
-                status = status.as_u16(),
-                %message,
-                "NiFi API error"
-            );
-            return AuthSnafu { message }.fail();
-        }
+        let resp = match check_status(&method, "/access/token", false, resp).await {
+            Ok(resp) => resp,
+            Err(error) if error.is_retryable() => return Err(error),
+            Err(error) => {
+                let message = error.message().unwrap_or_default().to_owned();
+                return AuthSnafu { message }.fail();
+            }
+        };
 
         let token = resp.text().await.context(HttpSnafu)?;
         *self.token.write().await = Some(Arc::new(zeroize::Zeroizing::new(token)));
@@ -275,52 +264,35 @@ impl NifiClient {
 
     // ── Transient-error retry wrapper ──────────────────────────────────────────
 
-    /// Execute `f` with optional transient-error retry using exponential backoff.
-    ///
-    /// When a [`RetryPolicy`](crate::config::retry::RetryPolicy) is configured, retries
-    /// [retryable](NifiError::is_retryable) errors up to `max_retries` times.
-    /// Each attempt goes through [`with_auth_retry`] so 401 handling still works.
-    #[tracing::instrument(skip_all)]
-    async fn with_retry<T, F, Fut>(&self, f: F) -> Result<T, NifiError>
+    /// Execute `f`, repeating it with backoff as the configured
+    /// [`RetryPolicy`](crate::config::retry::RetryPolicy) allows for `method`.
+    /// Each attempt includes the token refresh of [`Self::with_auth_retry`].
+    async fn with_retry<T, F, Fut>(&self, method: &Method, f: F) -> Result<T, NifiError>
     where
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = Result<T, NifiError>>,
     {
-        let Some(policy) = &self.retry_policy else {
-            return self.with_auth_retry(&f).await;
-        };
-
-        let mut last_err: Option<NifiError> = None;
-        for attempt in 0..=policy.max_retries {
-            if attempt > 0 {
-                let backoff = policy.backoff_for(attempt - 1);
-                tracing::info!(
-                    attempt,
-                    backoff_ms = backoff.as_millis() as u64,
-                    "retrying after transient error"
-                );
-                tokio::time::sleep(backoff).await;
+        let mut attempt = 0;
+        loop {
+            let error = match self.with_auth_retry(&f).await {
+                Ok(value) => return Ok(value),
+                Err(error) => error,
+            };
+            let Some(policy) = &self.retry_policy else {
+                return Err(error);
+            };
+            if attempt >= policy.max_retries || !may_retry(method, &error) {
+                return Err(error);
             }
-            match self.with_auth_retry(&f).await {
-                Ok(v) => return Ok(v),
-                Err(e) if e.is_retryable() => {
-                    tracing::warn!(attempt, error = %e, "transient error, will retry");
-                    last_err = Some(e);
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        // The loop always executes at least once (range `0..=max_retries`).
-        // Each iteration either returns directly (`Ok` or non-retryable `Err`)
-        // or sets `last_err` to `Some(_)`. So if we reach here, `last_err` is
-        // populated. Encoding the invariant with `unreachable!` prevents a
-        // future maintainer from silently re-issuing an extra HTTP request if
-        // the loop logic ever changes.
-        match last_err {
-            Some(e) => Err(e),
-            None => unreachable!(
-                "with_retry loop ran at least once and every retryable error stores last_err"
-            ),
+            let backoff = policy.backoff_for(attempt);
+            attempt += 1;
+            tracing::warn!(
+                attempt,
+                backoff_ms = backoff.as_millis() as u64,
+                %error,
+                "transient error, retrying"
+            );
+            tokio::time::sleep(backoff).await;
         }
     }
 
@@ -344,7 +316,7 @@ impl NifiClient {
     where
         Fut: Future<Output = reqwest::Result<T>>,
     {
-        self.with_retry(|| async {
+        self.with_retry(&call.method, || async {
             let resp = self.send(&call, &body).await?;
             read(resp).await.context(HttpSnafu)
         })
@@ -368,7 +340,7 @@ impl NifiClient {
             req = req.header(*name, *value);
         }
         let resp = body(req).send().await.context(HttpSnafu)?;
-        check_status(call, resp).await
+        check_status(&call.method, call.path, call.accept_found, resp).await
     }
 
     /// Attach a fresh UUIDv4 to the request as the configured request-id
@@ -986,6 +958,26 @@ impl NifiClient {
     }
 }
 
+/// Whether the retry policy may repeat a request that failed with `error`.
+///
+/// A `POST` is repeated only if NiFi has not processed it, because a second one
+/// could create a second component.
+fn may_retry(method: &Method, error: &NifiError) -> bool {
+    if !error.is_retryable() {
+        return false;
+    }
+    if method != Method::POST {
+        return true;
+    }
+    match error {
+        NifiError::Http { source } => source.is_connect(),
+        NifiError::Api { status, .. } => {
+            *status == StatusCode::TOO_MANY_REQUESTS || *status == StatusCode::SERVICE_UNAVAILABLE
+        }
+        _ => false,
+    }
+}
+
 /// Compare two token snapshots for "same token instance" using
 /// [`Arc::ptr_eq`]. Used by [`NifiClient::with_auth_retry`] to decide
 /// whether a concurrent task already rotated the token while the current
@@ -1006,11 +998,18 @@ fn token_handle_eq(a: &Option<TokenHandle>, b: &Option<TokenHandle>) -> bool {
 }
 
 /// Pass successful responses through and turn everything else into an error.
-async fn check_status(call: &Call<'_>, resp: Response) -> Result<Response, NifiError> {
-    let Call { method, path, .. } = call;
+///
+/// The error keeps the full message. Log lines carry a shortened one, because a
+/// proxy may answer with a large HTML page.
+async fn check_status(
+    method: &Method,
+    path: &str,
+    accept_found: bool,
+    resp: Response,
+) -> Result<Response, NifiError> {
     let status = resp.status();
     tracing::debug!(method = %method, path, status = status.as_u16(), "NiFi API response");
-    if status.is_success() || (call.accept_found && status == StatusCode::FOUND) {
+    if status.is_success() || (accept_found && status == StatusCode::FOUND) {
         return Ok(resp);
     }
     let body = resp.text().await.unwrap_or_else(|_| status.to_string());
@@ -1018,7 +1017,7 @@ async fn check_status(call: &Call<'_>, resp: Response) -> Result<Response, NifiE
     tracing::debug!(method = %method, path, status = status.as_u16(), body = %logged_body, "NiFi API raw error body");
     let message = extract_error_message(&body);
     tracing::warn!(method = %method, path, status = status.as_u16(), %message, "NiFi API error");
-    Err(crate::error::api_error(status.as_u16(), message))
+    Err(api_error(status.as_u16(), message))
 }
 
 /// Truncate a (potentially huge) response body for `tracing::debug!`.

@@ -202,3 +202,149 @@ async fn retry_composes_with_auth_refresh() {
         Some("fresh-jwt-token")
     );
 }
+
+// ── which failures are retried ───────────────────────────────────────────────
+
+/// Serve `response` for `verb` on the given path and return a retrying client.
+/// The server verifies on drop that exactly `calls` requests arrived.
+#[allow(clippy::unwrap_used)]
+async fn retrying_client(
+    verb: &str,
+    api_path: &str,
+    response: ResponseTemplate,
+    calls: u64,
+) -> (MockServer, nifi_rust_client::NifiClient) {
+    let server = MockServer::start().await;
+    Mock::given(method(verb))
+        .and(path(api_path))
+        .respond_with(response)
+        .expect(calls)
+        .mount(&server)
+        .await;
+    let client = NifiClientBuilder::new(&server.uri())
+        .unwrap()
+        .retry_policy(fast_policy())
+        .build()
+        .unwrap();
+    client.set_token("jwt".to_string()).await;
+    (server, client)
+}
+
+#[allow(clippy::unwrap_used)]
+async fn create_group(client: &nifi_rust_client::NifiClient) -> NifiError {
+    client
+        .processgroups()
+        .create_process_group("root", None, &Default::default())
+        .await
+        .unwrap_err()
+}
+
+const CREATE_PATH: &str = "/nifi-api/process-groups/root/process-groups";
+
+#[tokio::test]
+async fn undecodable_response_is_not_retried() {
+    for (verb, api_path) in [("GET", "/nifi-api/flow/about"), ("POST", CREATE_PATH)] {
+        let response = ResponseTemplate::new(200).set_body_string("<html>");
+        let (_server, client) = retrying_client(verb, api_path, response, 1).await;
+        let err = if verb == "GET" {
+            client.flow().get_about_info().await.unwrap_err()
+        } else {
+            create_group(&client).await
+        };
+        assert!(matches!(err, NifiError::Http { .. }), "got: {err:?}");
+        assert!(!err.is_retryable());
+    }
+}
+
+#[tokio::test]
+async fn invalid_request_is_not_retryable() {
+    let (_server, client) = retrying_client("GET", "/unused", ResponseTemplate::new(200), 0).await;
+    let err = client
+        .provenanceevents()
+        .get_input_content("1", None, Some("bad\nvalue"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, NifiError::Http { .. }), "got: {err:?}");
+    assert!(!err.is_retryable());
+}
+
+#[tokio::test]
+async fn post_is_not_retried_when_it_may_have_been_processed() {
+    for status in [408, 500, 502, 504] {
+        let response = ResponseTemplate::new(status);
+        let (_server, client) = retrying_client("POST", CREATE_PATH, response, 1).await;
+        assert_eq!(create_group(&client).await.status_code(), Some(status));
+    }
+}
+
+#[tokio::test]
+async fn post_is_retried_when_nifi_refused_it() {
+    for status in [429, 503] {
+        let response = ResponseTemplate::new(status);
+        let (_server, client) = retrying_client("POST", CREATE_PATH, response, 4).await;
+        assert_eq!(create_group(&client).await.status_code(), Some(status));
+    }
+}
+
+#[tokio::test]
+async fn delete_is_still_retried_on_500() {
+    let response = ResponseTemplate::new(500);
+    let (_server, client) = retrying_client("DELETE", "/nifi-api/access/logout", response, 4).await;
+    assert!(client.access().log_out().await.is_err());
+}
+
+#[tokio::test]
+async fn post_is_not_retried_after_a_read_timeout() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(500)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = NifiClientBuilder::new(&server.uri())
+        .unwrap()
+        .timeout(Duration::from_millis(50))
+        .retry_policy(fast_policy())
+        .build()
+        .unwrap();
+    client.set_token("jwt".to_string()).await;
+    assert!(matches!(
+        create_group(&client).await,
+        NifiError::Http { .. }
+    ));
+}
+
+#[tokio::test]
+async fn login_outage_during_refresh_is_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/nifi-api/flow/about"))
+        .respond_with(ResponseTemplate::new(401))
+        .up_to_n_times(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/nifi-api/flow/about"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(about_json()))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/nifi-api/access/token"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/nifi-api/access/token"))
+        .respond_with(ResponseTemplate::new(201).set_body_string("fresh"))
+        .mount(&server)
+        .await;
+    let client = NifiClientBuilder::new(&server.uri())
+        .unwrap()
+        .auth_provider(PasswordAuth::new("admin", "password"))
+        .retry_policy(fast_policy())
+        .build()
+        .unwrap();
+    client.set_token("expired".to_string()).await;
+    client.flow().get_about_info().await.unwrap();
+}

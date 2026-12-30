@@ -93,3 +93,22 @@ async fn log_out_complete_treats_302_as_success() {
     client.set_token("jwt".to_string()).await;
     client.access().log_out_complete().await.unwrap();
 }
+
+#[tokio::test]
+async fn login_reports_transient_statuses_as_api_errors() {
+    for (status, transient) in [(429, true), (503, true), (400, false), (403, false)] {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/nifi-api/access/token"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&mock_server)
+            .await;
+        let client = NifiClientBuilder::new(&mock_server.uri())
+            .unwrap()
+            .build()
+            .unwrap();
+        let err = client.login("admin", "pw").await.unwrap_err();
+        assert_eq!(err.is_retryable(), transient, "status {status}: {err:?}");
+        assert_eq!(matches!(err, NifiError::Auth { .. }), !transient);
+    }
+}
