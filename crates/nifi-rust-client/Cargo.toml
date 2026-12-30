@@ -1,6 +1,6 @@
 [package]
 name = "nifi-rust-client"
-version = "0.17.0"
+version = "0.18.0"
 description = "Apache NiFi REST API client library"
 edition.workspace = true
 rust-version.workspace = true
@@ -38,7 +38,7 @@ tracing-subscriber.workspace = true
 wiremock.workspace = true
 
 [build-dependencies]
-nifi-openapi-gen = { path = "../nifi-openapi-gen", version = "0.16.0" }
+nifi-openapi-gen = { path = "../nifi-openapi-gen", version = "0.18.0" }
 
 [lints]
 workspace = true

@@ -38,7 +38,7 @@ When you upgrade NiFi, change the feature flag. Keep `default-features = false`:
 <!-- STATIC_FEATURE_EXAMPLE_START -->
 ```toml
 [dependencies]
-nifi-rust-client = { version = "0.17", default-features = false, features = ["nifi-2-13-0"] }
+nifi-rust-client = { version = "0.18", default-features = false, features = ["nifi-2-13-0"] }
 ```
 <!-- STATIC_FEATURE_EXAMPLE_END -->
 
@@ -59,7 +59,7 @@ For tools that talk to several NiFi versions, such as a dashboard or a CLI. The 
 <!-- DYNAMIC_FEATURE_EXAMPLE_START -->
 ```toml
 [dependencies]
-nifi-rust-client = { version = "0.17", features = ["dynamic"] }
+nifi-rust-client = { version = "0.18", features = ["dynamic"] }
 ```
 <!-- DYNAMIC_FEATURE_EXAMPLE_END -->
 

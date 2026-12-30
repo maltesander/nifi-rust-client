@@ -30,7 +30,7 @@
 //! <!-- LIB_STATIC_FEATURE_EXAMPLE_START -->
 //! ```toml
 //! [dependencies]
-//! nifi-rust-client = { version = "0.17", default-features = false, features = ["nifi-2-13-0"] }
+//! nifi-rust-client = { version = "0.18", default-features = false, features = ["nifi-2-13-0"] }
 //! ```
 //! <!-- LIB_STATIC_FEATURE_EXAMPLE_END -->
 //!
@@ -61,7 +61,7 @@
 //! <!-- LIB_DYNAMIC_FEATURE_EXAMPLE_START -->
 //! ```toml
 //! [dependencies]
-//! nifi-rust-client = { version = "0.17", features = ["dynamic"] }
+//! nifi-rust-client = { version = "0.18", features = ["dynamic"] }
 //! ```
 //! <!-- LIB_DYNAMIC_FEATURE_EXAMPLE_END -->
 //!
