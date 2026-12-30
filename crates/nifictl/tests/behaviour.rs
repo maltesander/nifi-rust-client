@@ -577,6 +577,38 @@ fn unreadable_ca_certificate_names_the_setting_and_path() {
     assert!(err.contains("ca_cert_path '/no/such/ca.pem'"), "{err}");
 }
 
+#[cfg(unix)]
+#[test]
+fn loose_mtls_key_is_reported_even_if_the_config_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("identity.pem");
+    let config = dir.path().join("config.toml");
+    std::fs::write(&key, "x").unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "[[contexts]]\nname = \"c\"\nurl = \"https://nifi\"\n[contexts.auth]\n\
+             type = \"mtls\"\nclient_identity_path = \"{}\"\n",
+            key.display()
+        ),
+    )
+    .unwrap();
+    for (file, mode) in [(&key, 0o644), (&config, 0o600)] {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let output = nifictl()
+        .arg("--config")
+        .arg(&config)
+        .args(["config", "contexts"])
+        .output()
+        .unwrap();
+    assert_ok(&output);
+    let err = stderr(&output);
+    assert!(err.contains(&key.display().to_string()), "{err}");
+    assert!(!err.contains(&config.display().to_string()), "{err}");
+}
+
 // ── --wait ─────────────────────────────────────────────────────────────────
 
 /// Requests other than the version probe.

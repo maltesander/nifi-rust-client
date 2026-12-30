@@ -1,15 +1,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use serde::Deserialize;
-
-/// Fires at most once per process when [`Config::load`] detects a
-/// world/group-readable config that carries plaintext secrets or points
-/// at a world/group-readable mTLS identity file. Inspectable from tests
-/// to confirm the warn-only path triggered without having to capture
-/// stderr.
-pub(crate) static CONFIG_PERMS_WARNED: OnceLock<()> = OnceLock::new();
 
 // ---------------------------------------------------------------------------
 // Structs
@@ -34,7 +26,7 @@ pub struct Context {
     pub auth: AuthConfig,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum AuthConfig {
     Password {
@@ -49,6 +41,36 @@ pub enum AuthConfig {
     Mtls {
         client_identity_path: String,
     },
+}
+
+/// Secrets are shown as `<redacted>`.
+impl fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redact = |secret: &Option<String>| secret.as_ref().map(|_| "<redacted>");
+        match self {
+            Self::Password {
+                username,
+                password_env,
+                password,
+            } => f
+                .debug_struct("Password")
+                .field("username", username)
+                .field("password_env", password_env)
+                .field("password", &redact(password))
+                .finish(),
+            Self::Token { token_env, token } => f
+                .debug_struct("Token")
+                .field("token_env", token_env)
+                .field("token", &redact(token))
+                .finish(),
+            Self::Mtls {
+                client_identity_path,
+            } => f
+                .debug_struct("Mtls")
+                .field("client_identity_path", client_identity_path)
+                .finish(),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -118,18 +140,15 @@ impl From<toml::de::Error> for ConfigError {
 impl Config {
     /// Load and validate a config from the given path.
     ///
-    /// Additionally, on Unix: if the config file is world- or group-readable
-    /// AND carries plaintext secrets (or names an mTLS identity file that is
-    /// itself non-0600), print a one-time warning to stderr advising
-    /// `chmod 600`. The warning is not an error — `NIFICTL_ALLOW_PLAINTEXT_SECRETS=1`
-    /// keeps working — but most users running with looser perms aren't aware
-    /// the file is exposed to other local users.
+    /// On Unix, also warn about secrets that other local users can read.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let raw = std::fs::read_to_string(path)?;
         let config: Config = toml::from_str(&raw)?;
         config.validate()?;
         #[cfg(unix)]
-        warn_if_perms_loose(path, &config);
+        for warning in permission_warnings(path, &config) {
+            eprintln!("warning: {warning}");
+        }
         Ok(config)
     }
 
@@ -160,7 +179,7 @@ impl Config {
                     if allow_plaintext {
                         eprintln!(
                             "warning: context '{}' has a plaintext password in config; \
-                             allowed via NIFICTL_ALLOW_PLAINTEXT_SECRETS — prefer password_env",
+                             allowed via NIFICTL_ALLOW_PLAINTEXT_SECRETS, prefer password_env",
                             ctx.name
                         );
                     } else {
@@ -175,7 +194,7 @@ impl Config {
                     if allow_plaintext {
                         eprintln!(
                             "warning: context '{}' has a plaintext token in config; \
-                             allowed via NIFICTL_ALLOW_PLAINTEXT_SECRETS — prefer token_env",
+                             allowed via NIFICTL_ALLOW_PLAINTEXT_SECRETS, prefer token_env",
                             ctx.name
                         );
                     } else {
@@ -211,58 +230,49 @@ pub(crate) fn nifictl_dir() -> PathBuf {
     PathBuf::from(home).join(".nifictl")
 }
 
-/// Returns `true` if the file at `path` exists and is world- or
-/// group-readable on Unix (any of the bits `0o077` set on the mode).
-/// Returns `false` if the file is missing, unreadable, or strictly 0600
-/// (or stricter).
+/// `true` if the group or other users have any access to the file.
 #[cfg(unix)]
-fn is_world_or_group_readable(path: &Path) -> bool {
+fn is_open_to_others(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    match std::fs::metadata(path) {
-        Ok(md) => md.permissions().mode() & 0o077 != 0,
-        Err(_) => false,
-    }
+    std::fs::metadata(path).is_ok_and(|md| md.permissions().mode() & 0o077 != 0)
 }
 
-/// Decide whether the loaded config carries any secret material that
-/// would be sensitive to disclose via permissive file modes:
-/// - plaintext `password` / `token` (only reachable when `validate()`
-///   was bypassed via `NIFICTL_ALLOW_PLAINTEXT_SECRETS=1`);
-/// - an mTLS `client_identity_path` that is itself non-0600.
+/// One warning for each file with secrets that other local users can access:
+/// the config itself if it holds a plaintext secret, and any mTLS identity
+/// file it names.
 #[cfg(unix)]
-fn config_has_exposed_secret(config: &Config) -> bool {
-    for ctx in &config.contexts {
-        match &ctx.auth {
+fn permission_warnings(path: &Path, config: &Config) -> Vec<String> {
+    let has_plaintext_secret = config.contexts.iter().any(|ctx| {
+        matches!(
+            &ctx.auth,
             AuthConfig::Password {
-                password: Some(_), ..
-            } => return true,
-            AuthConfig::Token { token: Some(_), .. } => return true,
-            AuthConfig::Mtls {
-                client_identity_path,
-            } if is_world_or_group_readable(Path::new(client_identity_path)) => return true,
-            _ => {}
-        }
-    }
-    false
-}
-
-/// Stderr warn-once when (config is permissive) AND (config carries
-/// secrets that disclosure would compromise). See [`Config::load`].
-#[cfg(unix)]
-fn warn_if_perms_loose(path: &Path, config: &Config) {
-    if !is_world_or_group_readable(path) {
-        return;
-    }
-    if !config_has_exposed_secret(config) {
-        return;
-    }
-    if CONFIG_PERMS_WARNED.set(()).is_ok() {
-        eprintln!(
-            "warning: {} is world/group-readable and carries credentials; \
-             chmod 600 to restrict to your user",
-            path.display()
-        );
-    }
+                password: Some(_),
+                ..
+            } | AuthConfig::Token { token: Some(_), .. }
+        )
+    });
+    let identities = config.contexts.iter().filter_map(|ctx| match &ctx.auth {
+        AuthConfig::Mtls {
+            client_identity_path,
+        } => Some(Path::new(client_identity_path)),
+        _ => None,
+    });
+    let mut files: Vec<&Path> = has_plaintext_secret
+        .then_some(path)
+        .into_iter()
+        .chain(identities)
+        .filter(|file| is_open_to_others(file))
+        .collect();
+    files.dedup();
+    files
+        .into_iter()
+        .map(|file| {
+            let file = file.display();
+            format!(
+                "{file} contains credentials and is open to other users; run 'chmod 600 {file}'"
+            )
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -321,7 +331,7 @@ client_identity_path = "/etc/ssl/client.pem"
         assert_eq!(config.current_context.as_deref(), Some("prod"));
         assert_eq!(config.contexts.len(), 3);
 
-        // prod — password auth via env
+        // prod: password auth via env
         let prod = &config.contexts[0];
         assert_eq!(prod.name, "prod");
         assert_eq!(prod.url, "https://nifi-prod:8443");
@@ -342,7 +352,7 @@ client_identity_path = "/etc/ssl/client.pem"
             other => panic!("expected Password auth, got {other:?}"),
         }
 
-        // staging — token auth via env
+        // staging: token auth via env
         let staging = &config.contexts[1];
         assert_eq!(staging.name, "staging");
         assert!(staging.insecure);
@@ -379,8 +389,7 @@ type = "password"
 username = "admin"
 password = "s3cr3t"
 "#;
-        // Parsing a plaintext password must still succeed — validate() is
-        // what enforces the refusal.
+        // Parsing succeeds. validate() is what refuses the plaintext password.
         let config: Config = toml::from_str(toml_str).expect("should parse");
         match &config.contexts[0].auth {
             AuthConfig::Password { password, .. } => {
@@ -482,53 +491,61 @@ token_env = "NIFI_TOKEN"
         );
     }
 
-    /// B4: when the config file is world/group-readable AND carries a
-    /// plaintext password (allowed via the escape hatch), `Config::load`
-    /// must still succeed but emit the one-time perms warning.
+    #[test]
+    fn debug_output_hides_secrets() {
+        let toml_str = r#"
+[[contexts]]
+name = "a"
+url = "https://nifi"
+auth = { type = "password", username = "admin", password = "hunter2" }
+[[contexts]]
+name = "b"
+url = "https://nifi"
+auth = { type = "token", token = "hunter2" }
+"#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        let text = format!("{config:?}");
+        assert!(text.contains("admin"), "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
+    }
+
     #[cfg(unix)]
     #[test]
-    fn warns_when_config_is_loose_with_plaintext_secret() {
-        use std::io::Write;
+    fn permission_warnings_name_each_exposed_file() {
         use std::os::unix::fs::PermissionsExt;
 
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: ENV_LOCK serializes config-tests; no internal threads.
-        unsafe {
-            std::env::set_var("NIFICTL_ALLOW_PLAINTEXT_SECRETS", "1");
-        }
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("config.toml");
-        let mut f = std::fs::File::create(&path).expect("create");
-        writeln!(
-            f,
-            r#"current_context = "prod"
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("identity.pem");
+        let raw = format!(
+            r#"
 [[contexts]]
-name = "prod"
-url = "https://nifi:8443"
-[contexts.auth]
-type = "password"
-username = "admin"
-password = "hunter2"
-"#
-        )
-        .expect("write");
-        f.sync_all().expect("sync");
-        // mode 0o644 — world/group readable.
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
-
-        // Reset the OnceLock for this test run by hijacking it: since
-        // `OnceLock::set` returns Err on subsequent calls, we just check
-        // it was set after the load — initial state may already be set
-        // from another test, so confirm it ends up populated.
-        let _ = Config::load(&path).expect("load should succeed in warn-only mode");
-        assert!(
-            CONFIG_PERMS_WARNED.get().is_some(),
-            "expected CONFIG_PERMS_WARNED to be set after loading a permissive plaintext config"
+name = "a"
+url = "https://nifi"
+auth = {{ type = "password", username = "admin", password = "hunter2" }}
+[[contexts]]
+name = "b"
+url = "https://nifi"
+auth = {{ type = "mtls", client_identity_path = "{}" }}
+"#,
+            key_path.display()
         );
+        std::fs::write(&config_path, &raw).unwrap();
+        std::fs::write(&key_path, "x").unwrap();
+        let config: Config = toml::from_str(&raw).unwrap();
+        let warnings = |config_mode, key_mode| {
+            for (file, mode) in [(&config_path, config_mode), (&key_path, key_mode)] {
+                std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            permission_warnings(&config_path, &config)
+        };
 
-        unsafe {
-            std::env::remove_var("NIFICTL_ALLOW_PLAINTEXT_SECRETS");
-        }
+        assert!(warnings(0o600, 0o600).is_empty());
+        let both = warnings(0o644, 0o640);
+        assert_eq!(both.len(), 2);
+        assert!(both[0].starts_with(&config_path.display().to_string()));
+        assert!(both[1].starts_with(&key_path.display().to_string()));
+        assert_eq!(warnings(0o644, 0o600).len(), 1);
+        assert_eq!(warnings(0o600, 0o644).len(), 1);
     }
 }
