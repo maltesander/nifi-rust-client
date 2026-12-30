@@ -32,14 +32,13 @@ pub fn parse_wait_timeout(raw: &str) -> Result<Duration, CliError> {
 /// actionable error listing the categories they can wait for.
 fn reject_transient_state(category: &str, attempted: &str, allowed: &[&str]) -> CliError {
     CliError::User(format!(
-        "--wait on {category} state '{attempted}' has no effect — '{attempted}' is a transient state; use one of {}",
+        "--wait on {category} state '{attempted}' has no effect because it is a transient state; use one of {}",
         allowed.join(", ")
     ))
 }
 
 /// Human-readable description of a wait plan, used by `--dry-run + --wait`.
-pub fn describe_wait_plan(plan: &WaitPlan, timeout: Duration) -> String {
-    let t = fmt_timeout(timeout);
+pub fn describe_wait_plan(plan: &WaitPlan) -> String {
     match plan {
         WaitPlan::ProcessorState {
             processor_id,
@@ -50,22 +49,28 @@ pub fn describe_wait_plan(plan: &WaitPlan, timeout: Duration) -> String {
                 ProcessorTargetState::Stopped => "STOPPED",
                 ProcessorTargetState::Disabled => "DISABLED",
             };
-            format!("wait for processor '{processor_id}' state={state} (timeout={t})")
+            format!("wait for processor '{processor_id}' state={state}")
         }
         WaitPlan::ControllerServiceState { service_id, target } => {
             let state = match target {
                 ControllerServiceTargetState::Enabled => "ENABLED",
                 ControllerServiceTargetState::Disabled => "DISABLED",
             };
-            format!("wait for controller service '{service_id}' state={state} (timeout={t})")
+            format!("wait for controller service '{service_id}' state={state}")
         }
         WaitPlan::ParameterContextUpdate { context_id } => {
-            format!("wait for parameter-context '{context_id}' update to complete (timeout={t})")
+            format!("wait for parameter-context '{context_id}' update to complete")
         }
-        WaitPlan::ProvenanceQuery => {
-            format!("wait for provenance query to complete (timeout={t})")
-        }
+        WaitPlan::ProvenanceQuery => "wait for provenance query to complete".to_string(),
     }
+}
+
+/// Print the line that follows a dry-run block on stdout.
+pub fn print_dry_run_wait(description: &str, timeout: Duration) {
+    println!(
+        "  + would then {description} (timeout={})",
+        fmt_timeout(timeout)
+    );
 }
 
 /// Format a `Duration` as a display string: whole seconds when possible
@@ -133,7 +138,7 @@ pub fn processor_target_from_body(
 /// Inspect a `controller-services update-run-status` body and extract the target state.
 ///
 /// Returns `Ok(ControllerServiceTargetState)` for steady states: `ENABLED`, `DISABLED`.
-/// Rejects `ENABLING` and `DISABLING` — those are transient server states, not valid targets.
+/// Rejects `ENABLING` and `DISABLING`, which are transient server states.
 pub fn controller_service_target_from_body(
     inline: Option<&str>,
     body_file: Option<&Path>,
@@ -228,16 +233,12 @@ pub async fn run_wait_plan(
         } => {
             let entity =
                 wait::processor_state_dynamic(client, &processor_id, target, config).await?;
-            let value = serde_json::to_value(&entity)
-                .map_err(|e| CliError::User(format!("serialization error: {e}")))?;
-            Ok(CliOutput::Single(value))
+            CliOutput::from_entity(&entity)
         }
         WaitPlan::ControllerServiceState { service_id, target } => {
             let entity =
                 wait::controller_service_state_dynamic(client, &service_id, target, config).await?;
-            let value = serde_json::to_value(&entity)
-                .map_err(|e| CliError::User(format!("serialization error: {e}")))?;
-            Ok(CliOutput::Single(value))
+            CliOutput::from_entity(&entity)
         }
         WaitPlan::ParameterContextUpdate { context_id } => {
             let request_id = dispatch_result
@@ -245,16 +246,14 @@ pub async fn run_wait_plan(
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
                     CliError::User(
-                        "submit response missing /request/requestId — cannot wait".to_string(),
+                        "submit response missing /request/requestId; cannot wait".to_string(),
                     )
                 })?
                 .to_string();
             let entity =
                 wait::parameter_context_update_dynamic(client, &context_id, &request_id, config)
                     .await?;
-            let value = serde_json::to_value(&entity)
-                .map_err(|e| CliError::User(format!("serialization error: {e}")))?;
-            Ok(CliOutput::Single(value))
+            CliOutput::from_entity(&entity)
         }
         WaitPlan::ProvenanceQuery => {
             let query_id = dispatch_result
@@ -262,14 +261,12 @@ pub async fn run_wait_plan(
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
                     CliError::User(
-                        "submit response missing /provenance/id — cannot wait".to_string(),
+                        "submit response missing /provenance/id; cannot wait".to_string(),
                     )
                 })?
                 .to_string();
             let dto = wait::provenance_query_dynamic(client, &query_id, config).await?;
-            let value = serde_json::to_value(&dto)
-                .map_err(|e| CliError::User(format!("serialization error: {e}")))?;
-            Ok(CliOutput::Single(value))
+            CliOutput::from_entity(&dto)
         }
     }
 }
@@ -277,6 +274,10 @@ pub async fn run_wait_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::dynamic_client_on;
+    use serde_json::json;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
     fn parses_seconds() {
@@ -329,8 +330,8 @@ mod tests {
             processor_id: "proc-1".to_string(),
             target: ProcessorTargetState::Running,
         };
-        let s = super::describe_wait_plan(&plan, Duration::from_secs(30));
-        assert_eq!(s, "wait for processor 'proc-1' state=RUNNING (timeout=30s)");
+        let s = super::describe_wait_plan(&plan);
+        assert_eq!(s, "wait for processor 'proc-1' state=RUNNING");
     }
 
     #[test]
@@ -339,11 +340,8 @@ mod tests {
             service_id: "svc-9".to_string(),
             target: ControllerServiceTargetState::Enabled,
         };
-        let s = super::describe_wait_plan(&plan, Duration::from_secs(45));
-        assert_eq!(
-            s,
-            "wait for controller service 'svc-9' state=ENABLED (timeout=45s)"
-        );
+        let s = super::describe_wait_plan(&plan);
+        assert_eq!(s, "wait for controller service 'svc-9' state=ENABLED");
     }
 
     #[test]
@@ -351,31 +349,21 @@ mod tests {
         let plan = WaitPlan::ParameterContextUpdate {
             context_id: "ctx-1".to_string(),
         };
-        let s = super::describe_wait_plan(&plan, Duration::from_secs(60));
-        assert_eq!(
-            s,
-            "wait for parameter-context 'ctx-1' update to complete (timeout=60s)"
-        );
+        let s = super::describe_wait_plan(&plan);
+        assert_eq!(s, "wait for parameter-context 'ctx-1' update to complete");
     }
 
     #[test]
     fn describe_wait_plan_provenance_query() {
         let plan = WaitPlan::ProvenanceQuery;
-        let s = super::describe_wait_plan(&plan, Duration::from_secs(15));
-        assert_eq!(s, "wait for provenance query to complete (timeout=15s)");
+        let s = super::describe_wait_plan(&plan);
+        assert_eq!(s, "wait for provenance query to complete");
     }
 
     #[test]
-    fn describe_wait_plan_subsecond_timeout_shows_fraction() {
-        let plan = WaitPlan::ProcessorState {
-            processor_id: "proc-x".to_string(),
-            target: ProcessorTargetState::Running,
-        };
-        let s = super::describe_wait_plan(&plan, Duration::from_millis(1500));
-        assert_eq!(
-            s,
-            "wait for processor 'proc-x' state=RUNNING (timeout=1.500s)"
-        );
+    fn timeout_shows_a_fraction_only_when_needed() {
+        assert_eq!(super::fmt_timeout(Duration::from_secs(30)), "30s");
+        assert_eq!(super::fmt_timeout(Duration::from_millis(1500)), "1.500s");
     }
 
     // --- processor_target_from_body ---
@@ -518,21 +506,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_wait_plan_processor_state_returns_final_entity() {
-        use nifi_rust_client::NifiClientBuilder;
-        use nifi_rust_client::dynamic::DynamicClient;
-        use serde_json::json;
-        use std::time::Duration;
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
         let mock = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/nifi-api/flow/about"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "about": { "title": "NiFi", "version": "2.9.0" }
-            })))
-            .mount(&mock)
-            .await;
         Mock::given(method("GET"))
             .and(path("/nifi-api/processors/proc-1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -541,11 +515,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = NifiClientBuilder::new(&mock.uri())
-            .unwrap()
-            .build()
-            .unwrap();
-        let dyn_client = DynamicClient::from_client(client).await.unwrap();
+        let dyn_client = dynamic_client_on(&mock).await;
 
         let plan = super::WaitPlan::ProcessorState {
             processor_id: "proc-1".to_string(),
@@ -567,21 +537,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_wait_plan_controller_service_state_returns_final_entity() {
-        use nifi_rust_client::NifiClientBuilder;
-        use nifi_rust_client::dynamic::DynamicClient;
-        use serde_json::json;
-        use std::time::Duration;
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
         let mock = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/nifi-api/flow/about"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "about": { "title": "NiFi", "version": "2.9.0" }
-            })))
-            .mount(&mock)
-            .await;
         Mock::given(method("GET"))
             .and(path("/nifi-api/controller-services/svc-1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -590,11 +546,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = NifiClientBuilder::new(&mock.uri())
-            .unwrap()
-            .build()
-            .unwrap();
-        let dyn_client = DynamicClient::from_client(client).await.unwrap();
+        let dyn_client = dynamic_client_on(&mock).await;
 
         let plan = super::WaitPlan::ControllerServiceState {
             service_id: "svc-1".to_string(),
@@ -618,21 +570,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_wait_plan_parameter_context_update_polls_and_cleans_up() {
-        use nifi_rust_client::NifiClientBuilder;
-        use nifi_rust_client::dynamic::DynamicClient;
-        use serde_json::json;
-        use std::time::Duration;
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
         let mock = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/nifi-api/flow/about"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "about": { "title": "NiFi", "version": "2.9.0" }
-            })))
-            .mount(&mock)
-            .await;
         Mock::given(method("GET"))
             .and(path(
                 "/nifi-api/parameter-contexts/ctx-1/update-requests/req-1",
@@ -651,11 +589,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = NifiClientBuilder::new(&mock.uri())
-            .unwrap()
-            .build()
-            .unwrap();
-        let dyn_client = DynamicClient::from_client(client).await.unwrap();
+        let dyn_client = dynamic_client_on(&mock).await;
 
         let plan = super::WaitPlan::ParameterContextUpdate {
             context_id: "ctx-1".to_string(),
@@ -677,27 +611,9 @@ mod tests {
 
     #[tokio::test]
     async fn run_wait_plan_parameter_context_missing_request_id_errors() {
-        use nifi_rust_client::NifiClientBuilder;
-        use nifi_rust_client::dynamic::DynamicClient;
-        use serde_json::json;
-        use std::time::Duration;
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
         let mock = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/nifi-api/flow/about"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "about": { "title": "NiFi", "version": "2.9.0" }
-            })))
-            .mount(&mock)
-            .await;
 
-        let client = NifiClientBuilder::new(&mock.uri())
-            .unwrap()
-            .build()
-            .unwrap();
-        let dyn_client = DynamicClient::from_client(client).await.unwrap();
+        let dyn_client = dynamic_client_on(&mock).await;
 
         let plan = super::WaitPlan::ParameterContextUpdate {
             context_id: "ctx-1".to_string(),
@@ -719,21 +635,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_wait_plan_provenance_query_polls_and_cleans_up() {
-        use nifi_rust_client::NifiClientBuilder;
-        use nifi_rust_client::dynamic::DynamicClient;
-        use serde_json::json;
-        use std::time::Duration;
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
         let mock = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/nifi-api/flow/about"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "about": { "title": "NiFi", "version": "2.9.0" }
-            })))
-            .mount(&mock)
-            .await;
         Mock::given(method("GET"))
             .and(path("/nifi-api/provenance/q-1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -748,11 +650,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = NifiClientBuilder::new(&mock.uri())
-            .unwrap()
-            .build()
-            .unwrap();
-        let dyn_client = DynamicClient::from_client(client).await.unwrap();
+        let dyn_client = dynamic_client_on(&mock).await;
 
         let plan = super::WaitPlan::ProvenanceQuery;
         let dispatch = json!({ "provenance": { "id": "q-1" } });
@@ -769,27 +667,9 @@ mod tests {
 
     #[tokio::test]
     async fn run_wait_plan_provenance_missing_id_errors() {
-        use nifi_rust_client::NifiClientBuilder;
-        use nifi_rust_client::dynamic::DynamicClient;
-        use serde_json::json;
-        use std::time::Duration;
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
         let mock = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/nifi-api/flow/about"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "about": { "title": "NiFi", "version": "2.9.0" }
-            })))
-            .mount(&mock)
-            .await;
 
-        let client = NifiClientBuilder::new(&mock.uri())
-            .unwrap()
-            .build()
-            .unwrap();
-        let dyn_client = DynamicClient::from_client(client).await.unwrap();
+        let dyn_client = dynamic_client_on(&mock).await;
 
         let plan = super::WaitPlan::ProvenanceQuery;
         let dispatch = json!({});

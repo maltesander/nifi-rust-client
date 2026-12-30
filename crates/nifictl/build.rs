@@ -12,6 +12,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     nifi_openapi_gen::build_api::generate_cli(&specs_dir, Path::new(&out_dir), &config);
 
+    println!(
+        "cargo::rustc-env=NIFICTL_NIFI_VERSIONS={}",
+        config.versions.join(", ")
+    );
     println!("cargo::rerun-if-changed={}", specs_dir.display());
     println!("cargo::rerun-if-changed=build.rs");
 

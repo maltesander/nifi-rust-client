@@ -1,10 +1,8 @@
 //! JWT helpers for nifictl.
 //!
 //! A JWT is `header.payload.signature`, each segment base64url-encoded
-//! without padding. We only care about the `exp` (expiry) claim in the
-//! payload — everything else is ignored. Decoding failures return
-//! `None` (the caller — `porcelain::login` — silently skips its warning
-//! when we can't compute a remaining window).
+//! without padding. Only the `exp` (expiry) claim in the payload matters
+//! here.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -30,19 +28,13 @@ pub fn expiry_remaining(token: &str, now: SystemTime) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn make_token(payload_json: &str) -> String {
-        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
-        let payload = URL_SAFE_NO_PAD.encode(payload_json);
-        let sig = URL_SAFE_NO_PAD.encode(b"dummy");
-        format!("{header}.{payload}.{sig}")
-    }
+    use crate::test_support::jwt_with_payload;
 
     #[test]
     fn decodes_exp_claim() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let in_one_hour = 1_700_000_000 + 3600;
-        let token = make_token(&format!(r#"{{"exp":{in_one_hour},"sub":"admin"}}"#));
+        let token = jwt_with_payload(&format!(r#"{{"exp":{in_one_hour},"sub":"admin"}}"#));
         let remaining = expiry_remaining(&token, now).unwrap();
         assert_eq!(remaining, Duration::from_secs(3600));
     }
@@ -51,14 +43,14 @@ mod tests {
     fn already_expired_returns_none() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let past = 1_700_000_000 - 60;
-        let token = make_token(&format!(r#"{{"exp":{past}}}"#));
+        let token = jwt_with_payload(&format!(r#"{{"exp":{past}}}"#));
         assert!(expiry_remaining(&token, now).is_none());
     }
 
     #[test]
     fn missing_exp_returns_none() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let token = make_token(r#"{"sub":"admin"}"#);
+        let token = jwt_with_payload(r#"{"sub":"admin"}"#);
         assert!(expiry_remaining(&token, now).is_none());
     }
 
@@ -81,14 +73,14 @@ mod tests {
     #[test]
     fn exp_wrong_type_returns_none() {
         let now = UNIX_EPOCH;
-        let token = make_token(r#"{"exp":"not-a-number"}"#);
+        let token = jwt_with_payload(r#"{"exp":"not-a-number"}"#);
         assert!(expiry_remaining(&token, now).is_none());
     }
 
     #[test]
     fn negative_exp_returns_none() {
         let now = UNIX_EPOCH;
-        let token = make_token(r#"{"exp":-1}"#);
+        let token = jwt_with_payload(r#"{"exp":-1}"#);
         assert!(expiry_remaining(&token, now).is_none());
     }
 }

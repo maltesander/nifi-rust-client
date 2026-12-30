@@ -1043,6 +1043,7 @@ dependencies = [
  "jiff",
  "nifi-openapi-gen",
  "nifi-rust-client",
+ "percent-encoding",
  "rpassword",
  "serde",
  "serde_json",

@@ -1,11 +1,11 @@
 //! Dry-run support for nifictl.
 //!
 //! `CliCtx` is the per-invocation flag context shared by porcelain and
-//! generated handlers. `print_dry_run` formats a "would send" block to
-//! stdout in the format documented in the Phase 2 spec.
+//! generated handlers. [`print`] shows a request instead of sending it.
 
 use std::io::{self, Write};
 
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use serde_json::Value;
 
 /// Flags resolved once per CLI invocation and threaded through dispatch.
@@ -17,9 +17,36 @@ pub struct CliCtx<'a> {
     pub base_url: &'a str,
 }
 
+/// The characters `nifi-rust-client` encodes in a path segment, so that the
+/// URL shown is the URL a real request would use.
+const PATH_SEGMENT: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'/')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'\\')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}');
+
+/// Encode a value that fills one path segment.
+pub fn encode_segment(value: &str) -> String {
+    utf8_percent_encode(value, PATH_SEGMENT).to_string()
+}
+
+/// Encode a value that is itself a path. Its slashes are kept.
+pub fn encode_multi_segment(value: &str) -> String {
+    let segments: Vec<String> = value.split('/').map(encode_segment).collect();
+    segments.join("/")
+}
+
 /// Build the full URL that the real request would hit.
 ///
-/// `path` is the endpoint path with path params already substituted
+/// `path` is the endpoint path with encoded path params already substituted
 /// (e.g. `"/flow/process-groups/abc-123"`). Appends `/nifi-api` and
 /// joins any non-empty query.
 pub fn format_url(base_url: &str, path: &str, query: &[(&str, String)]) -> String {
@@ -36,7 +63,7 @@ pub fn format_url(base_url: &str, path: &str, query: &[(&str, String)]) -> Strin
     url
 }
 
-/// Print a "DRY RUN — would send:" block to `writer`.
+/// Print a "DRY RUN, would send:" block to `writer`.
 ///
 /// * `method` is one of `"GET" | "POST" | "PUT" | "PATCH" | "DELETE"`.
 /// * `body` is `None` for DELETE / empty-body requests, `Some(Value)` otherwise.
@@ -46,7 +73,7 @@ pub fn print(
     url: &str,
     body: Option<&Value>,
 ) -> io::Result<()> {
-    writeln!(writer, "DRY RUN — would send:")?;
+    writeln!(writer, "DRY RUN, would send:")?;
     writeln!(writer, "  {method} {url}")?;
     if let Some(body) = body {
         writeln!(writer, "  Body:")?;
@@ -62,6 +89,12 @@ pub fn print(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn encodes_path_values() {
+        assert_eq!(encode_segment("a/b c?#%"), "a%2Fb%20c%3F%23%25");
+        assert_eq!(encode_multi_segment("a/b c?"), "a/b%20c%3F");
+    }
 
     #[test]
     fn format_url_no_query() {
@@ -110,7 +143,7 @@ mod tests {
         let s = String::from_utf8(buf).unwrap();
         assert_eq!(
             s,
-            "DRY RUN — would send:\n  DELETE https://nifi:8443/nifi-api/processors/p1\n"
+            "DRY RUN, would send:\n  DELETE https://nifi:8443/nifi-api/processors/p1\n"
         );
     }
 
@@ -126,7 +159,7 @@ mod tests {
         )
         .unwrap();
         let s = String::from_utf8(buf).unwrap();
-        assert!(s.starts_with("DRY RUN — would send:\n  PUT https://nifi:8443/nifi-api/flow/process-groups/abc-123\n  Body:\n"));
+        assert!(s.starts_with("DRY RUN, would send:\n  PUT https://nifi:8443/nifi-api/flow/process-groups/abc-123\n  Body:\n"));
         assert!(s.contains("  \"id\": \"abc-123\""));
         assert!(s.contains("  \"state\": \"RUNNING\""));
     }

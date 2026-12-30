@@ -1,22 +1,69 @@
-use nifi_rust_client::NifiClientBuilder;
-use nifi_rust_client::dynamic::DynamicClient;
-use nifi_rust_client::dynamic::VersionResolutionStrategy;
+//! Turns flags, environment variables and the active context into a client.
+
+use std::fmt;
+use std::path::Path;
+
+use nifi_rust_client::dynamic::{DynamicClient, VersionResolutionStrategy};
+use nifi_rust_client::{NifiClientBuilder, NifiError};
 
 use crate::config::{AuthConfig, Context};
 use crate::error::CliError;
+use crate::porcelain::token_cache;
 
 // ---------------------------------------------------------------------------
 // Auth resolution
 // ---------------------------------------------------------------------------
 
-/// Resolved authentication credentials, ready to hand to the NiFi client.
-#[derive(Debug)]
+/// Credentials given on the command line or in the environment.
+#[derive(Default)]
+pub struct Credentials {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub token: Option<String>,
+}
+
+/// Where the password for a login comes from.
+///
+/// The lookup happens only when a login is really needed, so a cached token
+/// keeps working when the password is not available.
+#[derive(PartialEq)]
+pub enum PasswordSource {
+    Value(String),
+    /// The environment variable named by a context's `password_env`.
+    ContextEnv {
+        var: String,
+        context: String,
+    },
+    /// Ask on the terminal.
+    Prompt,
+}
+
+impl PasswordSource {
+    fn obtain(&self, username: &str, url: &str) -> Result<String, CliError> {
+        match self {
+            Self::Value(password) => Ok(password.clone()),
+            Self::ContextEnv { var, context } => read_context_env(var, "password_env", context),
+            Self::Prompt => crate::prompt::prompt_password(username, url),
+        }
+    }
+}
+
+impl fmt::Debug for PasswordSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Value(_) => f.write_str("Value(<redacted>)"),
+            Self::ContextEnv { var, .. } => write!(f, "ContextEnv({var})"),
+            Self::Prompt => f.write_str("Prompt"),
+        }
+    }
+}
+
+/// The authentication method to use.
+#[derive(PartialEq)]
 pub enum ResolvedAuth {
-    /// Password auth. `password` is `None` when no password source was
-    /// available at resolve time — `build_client` prompts on TTY.
     Password {
         username: String,
-        password: Option<String>,
+        password: PasswordSource,
     },
     Token(String),
     Mtls {
@@ -24,52 +71,134 @@ pub enum ResolvedAuth {
     },
 }
 
-// ---------------------------------------------------------------------------
-// ResolvedParams
-// ---------------------------------------------------------------------------
-
-/// All connection parameters resolved from flags and/or the active context.
-#[derive(Debug)]
-pub struct ResolvedParams {
-    pub url: String,
-    pub auth: ResolvedAuth,
-    pub insecure: bool,
-    pub ca_cert_path: Option<String>,
-    pub proxied_entities_chain: Option<String>,
-    pub version_strategy: VersionResolutionStrategy,
+impl fmt::Debug for ResolvedAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Password { username, password } => f
+                .debug_struct("Password")
+                .field("username", username)
+                .field("password", password)
+                .finish(),
+            Self::Token(_) => f.write_str("Token(<redacted>)"),
+            Self::Mtls { identity_path } => f
+                .debug_struct("Mtls")
+                .field("identity_path", identity_path)
+                .finish(),
+        }
+    }
 }
 
-/// Minimal connection parameters for `--dry-run` flows that don't authenticate.
+/// Pick the authentication method. Flags beat environment variables, which
+/// beat the active context. Within one source a token beats a password.
 ///
-/// Used by the dry-run branch in `dispatch.rs`: when `--dry-run` is set, the
-/// porcelain handlers short-circuit before any network call, so we only need
-/// URL + `insecure` to construct a (non-authenticated) `DynamicClient`.
-#[derive(Debug)]
-pub struct DryRunParams {
+/// A password without a username uses the username of a password context.
+fn resolve_auth(
+    flags: Credentials,
+    env: Credentials,
+    context: Option<&Context>,
+) -> Result<ResolvedAuth, CliError> {
+    if let Some(token) = flags.token {
+        return Ok(ResolvedAuth::Token(token));
+    }
+
+    let context_username = match context.map(|c| &c.auth) {
+        Some(AuthConfig::Password { username, .. }) => Some(username.clone()),
+        _ => None,
+    };
+    let password_from_flags = flags.username.is_some()
+        || (flags.password.is_some() && (env.username.is_some() || context_username.is_some()));
+
+    if !password_from_flags && let Some(token) = env.token {
+        return Ok(ResolvedAuth::Token(token));
+    }
+
+    let password = flags.password.or(env.password);
+    if let Some(username) = flags.username.or(env.username) {
+        return Ok(ResolvedAuth::Password {
+            username,
+            password: password.map_or(PasswordSource::Prompt, PasswordSource::Value),
+        });
+    }
+    if let (Some(username), Some(password)) = (context_username, password) {
+        return Ok(ResolvedAuth::Password {
+            username,
+            password: PasswordSource::Value(password),
+        });
+    }
+
+    let context = context.ok_or_else(|| {
+        CliError::User(
+            "no authentication provided; set NIFI_TOKEN, or NIFI_USERNAME and NIFI_PASSWORD, \
+             or configure a context with auth"
+                .to_string(),
+        )
+    })?;
+    resolve_auth_from_context(context)
+}
+
+/// Read the authentication method from a context.
+fn resolve_auth_from_context(ctx: &Context) -> Result<ResolvedAuth, CliError> {
+    match &ctx.auth {
+        AuthConfig::Password {
+            username,
+            password,
+            password_env,
+        } => Ok(ResolvedAuth::Password {
+            username: username.clone(),
+            password: match (password, password_env) {
+                (Some(password), _) => PasswordSource::Value(password.clone()),
+                (None, Some(var)) => PasswordSource::ContextEnv {
+                    var: var.clone(),
+                    context: ctx.name.clone(),
+                },
+                (None, None) => PasswordSource::Prompt,
+            },
+        }),
+        AuthConfig::Token { token, token_env } => match (token, token_env) {
+            (Some(token), _) => Ok(ResolvedAuth::Token(token.clone())),
+            (None, Some(var)) => {
+                read_context_env(var, "token_env", &ctx.name).map(ResolvedAuth::Token)
+            }
+            (None, None) => Err(CliError::User(format!(
+                "context '{}' has token auth but neither 'token' nor 'token_env' is set",
+                ctx.name
+            ))),
+        },
+        AuthConfig::Mtls {
+            client_identity_path,
+        } => Ok(ResolvedAuth::Mtls {
+            identity_path: client_identity_path.clone(),
+        }),
+    }
+}
+
+/// Read an environment variable that a context setting points at.
+fn read_context_env(var: &str, setting: &str, context: &str) -> Result<String, CliError> {
+    std::env::var(var).map_err(|_| {
+        CliError::User(format!(
+            "env var '{var}' ({setting} for context '{context}') is not set"
+        ))
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Connection parameters
+// ---------------------------------------------------------------------------
+
+/// The server to talk to. This is all a `--dry-run` needs.
+#[derive(Debug, Clone)]
+pub struct Target {
     pub url: String,
     pub insecure: bool,
 }
 
-impl ResolvedParams {
-    /// Resolve connection parameters by merging CLI flags with the active context.
-    ///
-    /// Precedence: explicit flags > context values.
-    ///
-    /// Auth resolution order:
-    /// 1. `--token` flag present → `Token` auth.
-    /// 2. Both `--username` and `--password` present → `Password` auth.
-    /// 3. Active context auth config.
-    /// 4. No auth available → `CliError::User`.
-    #[allow(clippy::too_many_arguments)]
+impl Target {
+    /// Flags beat the context. `--insecure` can only switch checks off.
     pub fn resolve(
         url: Option<String>,
-        username: Option<String>,
-        password: Option<String>,
-        token: Option<String>,
         insecure: bool,
         context: Option<&Context>,
     ) -> Result<Self, CliError> {
-        // URL: flag > context > error
         let url = url
             .or_else(|| context.map(|c| c.url.clone()))
             .ok_or_else(|| {
@@ -78,80 +207,80 @@ impl ResolvedParams {
                         .to_string(),
                 )
             })?;
-
-        // Auth: flag token > flag username+password > context auth
-        let auth = if let Some(t) = token {
-            ResolvedAuth::Token(t)
-        } else if let Some(u) = username {
-            // Password may be `None` (no --password, NIFI_PASSWORD unset) —
-            // build_client will prompt on TTY or error off-TTY.
-            ResolvedAuth::Password {
-                username: u,
-                password,
-            }
-        } else if let Some(ctx) = context {
-            resolve_auth_from_context(ctx)?
-        } else {
-            return Err(CliError::User(
-                "no authentication provided; use --token, --username/--password, \
-                 or configure a context with auth"
-                    .to_string(),
-            ));
-        };
-
-        // insecure: flag takes precedence (true overrides context false; context can set true too)
-        let resolved_insecure = insecure || context.map(|c| c.insecure).unwrap_or(false);
-
-        let ca_cert_path = context.and_then(|c| c.ca_cert_path.clone());
-        let proxied_entities_chain = context.and_then(|c| c.proxied_entities_chain.clone());
-
-        let version_strategy = context
-            .and_then(|c| c.version_strategy.as_deref())
-            .map(parse_strategy)
-            .transpose()?
-            .unwrap_or_default();
-
-        Ok(ResolvedParams {
+        Ok(Self {
             url,
-            auth,
-            insecure: resolved_insecure,
-            ca_cert_path,
-            proxied_entities_chain,
-            version_strategy,
+            insecure: insecure || context.is_some_and(|c| c.insecure),
         })
     }
 
-    /// Build and authenticate a `DynamicClient` from the resolved parameters.
-    pub async fn build_client(&self) -> Result<DynamicClient, CliError> {
-        let mut builder = NifiClientBuilder::new(&self.url)?;
+    fn builder(&self) -> Result<NifiClientBuilder, CliError> {
+        Ok(NifiClientBuilder::new(&self.url)?.danger_accept_invalid_certs(self.insecure))
+    }
 
-        builder = builder
-            .danger_accept_invalid_certs(self.insecure)
+    /// A client for `--dry-run`. Handlers never send anything with it.
+    pub fn offline_client(&self) -> Result<DynamicClient, CliError> {
+        Ok(self.builder()?.build_dynamic()?)
+    }
+}
+
+/// Everything needed to connect and authenticate.
+#[derive(Debug)]
+pub struct ResolvedParams {
+    pub target: Target,
+    pub auth: ResolvedAuth,
+    pub ca_cert_path: Option<String>,
+    pub proxied_entities_chain: Option<String>,
+    pub version_strategy: VersionResolutionStrategy,
+}
+
+impl ResolvedParams {
+    /// Merge flags, environment and context. See [`resolve_auth`] for the
+    /// order in which credentials are considered.
+    pub fn resolve(
+        target: Target,
+        flags: Credentials,
+        env: Credentials,
+        context: Option<&Context>,
+    ) -> Result<Self, CliError> {
+        Ok(Self {
+            target,
+            auth: resolve_auth(flags, env, context)?,
+            ca_cert_path: context.and_then(|c| c.ca_cert_path.clone()),
+            proxied_entities_chain: context.and_then(|c| c.proxied_entities_chain.clone()),
+            version_strategy: context
+                .and_then(|c| c.version_strategy.as_deref())
+                .map(parse_strategy)
+                .transpose()?
+                .unwrap_or_default(),
+        })
+    }
+
+    /// Build a client with all TLS and proxy settings but no session yet.
+    fn unauthenticated_client(&self) -> Result<DynamicClient, CliError> {
+        let mut builder = self
+            .target
+            .builder()?
             .version_strategy(self.version_strategy);
-
-        if let Some(ca_path) = &self.ca_cert_path {
-            let pem = std::fs::read(ca_path)?;
-            builder = builder.add_root_certificate(&pem);
+        if let Some(path) = &self.ca_cert_path {
+            builder = builder.add_root_certificate(&read_pem("ca_cert_path", path)?);
         }
-
         if let Some(chain) = &self.proxied_entities_chain {
             builder = builder.proxied_entities_chain(chain.clone())?;
         }
-
         if let ResolvedAuth::Mtls { identity_path } = &self.auth {
-            let pem = std::fs::read(identity_path)?;
-            builder = builder.client_identity_pem(&pem)?;
+            builder =
+                builder.client_identity_pem(&read_pem("client_identity_path", identity_path)?)?;
         }
+        Ok(builder.build_dynamic()?)
+    }
 
-        let client = builder.build_dynamic()?;
-
+    /// Connect and authenticate without looking at the token cache.
+    pub async fn connect(&self) -> Result<DynamicClient, CliError> {
+        let client = self.unauthenticated_client()?;
         match &self.auth {
             ResolvedAuth::Password { username, password } => {
-                let pw = match password {
-                    Some(p) => p.clone(),
-                    None => crate::prompt::prompt_password(username, &self.url)?,
-                };
-                client.login(username, &pw).await?;
+                let password = password.obtain(username, &self.target.url)?;
+                client.login(username, &password).await?;
             }
             ResolvedAuth::Token(token) => {
                 client.set_token(token.clone()).await;
@@ -161,87 +290,51 @@ impl ResolvedParams {
                 client.detect_version().await?;
             }
         }
-
         Ok(client)
     }
 
-    /// Build a `DynamicClient` that prefers the cached JWT for
-    /// `context_name` over re-authentication.
+    /// Like [`Self::connect`], but reuse the token in `cache_file` if it was
+    /// issued for the same server and user and has not expired.
     ///
-    /// For `Password` auth: if `~/.nifictl/tokens/<context_name>`
-    /// holds a JWT whose `exp` is at least 60 seconds in the future,
-    /// install it via `set_token` and call `detect_version` instead
-    /// of `login`. On cache miss, malformed token, or expired token,
-    /// fall back to [`Self::build_client`].
-    ///
-    /// For `Token` and `Mtls` auth: behaviour is identical to
-    /// [`Self::build_client`] — those paths don't burn a
-    /// `/access/token` round-trip per call, so the cache is irrelevant.
-    pub async fn build_client_with_cache(
-        &self,
-        context_name: &str,
-    ) -> Result<DynamicClient, CliError> {
-        // Cache only helps the Password path; everything else delegates
-        // straight through to build_client.
-        if !matches!(self.auth, ResolvedAuth::Password { .. }) {
-            return self.build_client().await;
-        }
-
-        let Some(token) = crate::porcelain::token_cache::read_cached_token(context_name) else {
-            return self.build_client().await;
+    /// If the server rejects the cached token, log in again. The rejection
+    /// is reported when no password is available for that.
+    pub async fn connect_with_cache(&self, cache_file: &Path) -> Result<DynamicClient, CliError> {
+        let ResolvedAuth::Password { username, password } = &self.auth else {
+            return self.connect().await;
         };
-        if !crate::porcelain::token_cache::is_token_fresh(&token, std::time::SystemTime::now()) {
-            return self.build_client().await;
-        }
+        let Some(token) = token_cache::read(cache_file, &self.target.url, username) else {
+            return self.connect().await;
+        };
 
-        // Build an unauthenticated client and install the cached token.
-        let mut builder = NifiClientBuilder::new(&self.url)?
-            .danger_accept_invalid_certs(self.insecure)
-            .version_strategy(self.version_strategy);
-        if let Some(ca_path) = &self.ca_cert_path {
-            let pem = std::fs::read(ca_path)?;
-            builder = builder.add_root_certificate(&pem);
-        }
-        if let Some(chain) = &self.proxied_entities_chain {
-            builder = builder.proxied_entities_chain(chain.clone())?;
-        }
-
-        let client = builder.build_dynamic()?;
+        let client = self.unauthenticated_client()?;
         client.set_token(token).await;
-        client.detect_version().await?;
-        Ok(client)
-    }
-
-    /// Resolve only URL + `insecure` from flags + context, skipping
-    /// auth resolution entirely. Used by the dry-run paths in
-    /// `dispatch.rs`, where authentication is unreachable code.
-    pub fn resolve_url_only(
-        url: Option<String>,
-        insecure: bool,
-        context: Option<&Context>,
-    ) -> Result<DryRunParams, CliError> {
-        let url = url
-            .or_else(|| context.map(|c| c.url.clone()))
-            .ok_or_else(|| {
-                CliError::User(
-                    "no NiFi URL provided; use --url or set a context in the config file"
-                        .to_string(),
-                )
-            })?;
-        let resolved_insecure = insecure || context.map(|c| c.insecure).unwrap_or(false);
-        Ok(DryRunParams {
-            url,
-            insecure: resolved_insecure,
-        })
+        match client.detect_version().await {
+            Ok(_) => Ok(client),
+            Err(rejected @ NifiError::Unauthorized { .. }) => {
+                let Ok(password) = password.obtain(username, &self.target.url) else {
+                    return Err(rejected.into());
+                };
+                tracing::info!("cached token was rejected, logging in again");
+                client.login(username, &password).await?;
+                Ok(client)
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+/// Read a certificate file. The error names the config setting and the path.
+fn read_pem(setting: &str, path: &str) -> Result<Vec<u8>, CliError> {
+    std::fs::read(path).map_err(|e| {
+        CliError::Io(std::io::Error::new(
+            e.kind(),
+            format!("cannot read {setting} '{path}': {e}"),
+        ))
+    })
+}
 
 /// Parse a version strategy string ("strict" | "closest" | "latest").
-pub fn parse_strategy(s: &str) -> Result<VersionResolutionStrategy, CliError> {
+fn parse_strategy(s: &str) -> Result<VersionResolutionStrategy, CliError> {
     match s {
         "strict" => Ok(VersionResolutionStrategy::Strict),
         "closest" => Ok(VersionResolutionStrategy::Closest),
@@ -252,268 +345,138 @@ pub fn parse_strategy(s: &str) -> Result<VersionResolutionStrategy, CliError> {
     }
 }
 
-/// Resolve `ResolvedAuth` from a context's `AuthConfig`, reading env vars where needed.
-pub fn resolve_auth_from_context(ctx: &Context) -> Result<ResolvedAuth, CliError> {
-    match &ctx.auth {
-        AuthConfig::Password {
-            username,
-            password,
-            password_env,
-        } => {
-            let resolved_password = if let Some(p) = password {
-                Some(p.clone())
-            } else if let Some(env_var) = password_env {
-                // `password_env` is an explicit pointer at an env var —
-                // if the env var is missing, surface that specific error
-                // rather than silently falling through to a prompt.
-                Some(std::env::var(env_var).map_err(|_| {
-                    CliError::User(format!(
-                        "env var '{env_var}' (password_env for context '{}') is not set",
-                        ctx.name
-                    ))
-                })?)
-            } else {
-                // No password, no password_env — defer to build_client
-                // which prompts on TTY or refuses off-TTY.
-                None
-            };
-            Ok(ResolvedAuth::Password {
-                username: username.clone(),
-                password: resolved_password,
-            })
-        }
-        AuthConfig::Token { token, token_env } => {
-            let resolved_token = if let Some(t) = token {
-                t.clone()
-            } else if let Some(env_var) = token_env {
-                std::env::var(env_var).map_err(|_| {
-                    CliError::User(format!(
-                        "env var '{env_var}' (token_env for context '{}') is not set",
-                        ctx.name
-                    ))
-                })?
-            } else {
-                return Err(CliError::User(format!(
-                    "context '{}' has token auth but neither 'token' nor 'token_env' is set",
-                    ctx.name
-                )));
-            };
-            Ok(ResolvedAuth::Token(resolved_token))
-        }
-        AuthConfig::Mtls {
-            client_identity_path,
-        } => Ok(ResolvedAuth::Mtls {
-            identity_path: client_identity_path.clone(),
-        }),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use std::sync::Mutex;
-    use std::time::{SystemTime, UNIX_EPOCH};
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    // Serializes tests that mutate HOME so they don't race each other
-    // under cargo's default parallel runner. `std::env::set_var` is
-    // process-global; only build_client_with_cache tests mutate HOME.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    fn jwt_with_exp_in(seconds: u64) -> String {
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let exp = now_secs + seconds;
-        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256"}"#);
-        let payload = URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{exp}}}"#));
-        let sig = URL_SAFE_NO_PAD.encode(b"sig");
-        format!("{header}.{payload}.{sig}")
-    }
-
-    // Held intentionally across awaits to serialize HOME mutation
-    // against concurrent tests in this module.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn cache_short_circuits_login_for_password_auth() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
-        let server = MockServer::start().await;
-        // /access/token must NOT be hit — the cached token short-circuits login.
-        Mock::given(method("POST"))
-            .and(path("/nifi-api/access/token"))
-            .respond_with(ResponseTemplate::new(500))
-            .expect(0)
-            .mount(&server)
-            .await;
-        // detect_version() probes /flow/about.
-        Mock::given(method("GET"))
-            .and(path("/nifi-api/flow/about"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "about": {
-                    "title": "NiFi",
-                    "version": "2.9.0",
-                    "uri": "https://localhost/nifi-api",
-                    "contentViewerUrl": "",
-                    "timezone": "UTC",
-                    "buildTag": "",
-                    "buildRevision": "",
-                    "buildBranch": "",
-                    "buildTimestamp": ""
-                }
-            })))
-            .mount(&server)
-            .await;
-
-        // Set HOME to a tempdir for cache lookup.
-        let tmp = tempfile::tempdir().expect("tempdir creation failed");
-        // SAFETY: tests are serialized via ENV_LOCK; HOME mutation is
-        // visible to the in-process file lookup only.
-        unsafe {
-            std::env::set_var("HOME", tmp.path());
+    fn creds(username: &str, password: &str, token: &str) -> Credentials {
+        let opt = |s: &str| (!s.is_empty()).then(|| s.to_string());
+        Credentials {
+            username: opt(username),
+            password: opt(password),
+            token: opt(token),
         }
-        let cache_dir = tmp.path().join(".nifictl/tokens");
-        std::fs::create_dir_all(&cache_dir).expect("cache dir creation failed");
-        let token = jwt_with_exp_in(3600);
-        std::fs::write(cache_dir.join("test-ctx"), &token).expect("token write failed");
-
-        let params = ResolvedParams {
-            url: server.uri(),
-            auth: ResolvedAuth::Password {
-                username: "admin".into(),
-                password: Some("ignored".into()),
-            },
-            insecure: false,
-            ca_cert_path: None,
-            proxied_entities_chain: None,
-            version_strategy: VersionResolutionStrategy::default(),
-        };
-
-        let client = params
-            .build_client_with_cache("test-ctx")
-            .await
-            .expect("build_client_with_cache failed");
-        assert_eq!(
-            client.token().await.as_deref().map(String::as_str),
-            Some(token.as_str())
-        );
     }
 
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn cache_falls_back_on_stale_token() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/nifi-api/access/token"))
-            .respond_with(ResponseTemplate::new(201).set_body_string("fresh-jwt"))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/nifi-api/flow/about"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "about": {
-                    "title": "NiFi",
-                    "version": "2.9.0",
-                    "uri": "https://localhost/nifi-api",
-                    "contentViewerUrl": "",
-                    "timezone": "UTC",
-                    "buildTag": "",
-                    "buildRevision": "",
-                    "buildBranch": "",
-                    "buildTimestamp": ""
-                }
-            })))
-            .mount(&server)
-            .await;
-
-        let tmp = tempfile::tempdir().expect("tempdir creation failed");
-        // SAFETY: tests are serialized via ENV_LOCK.
-        unsafe {
-            std::env::set_var("HOME", tmp.path());
-        }
-        let cache_dir = tmp.path().join(".nifictl/tokens");
-        std::fs::create_dir_all(&cache_dir).expect("cache dir creation failed");
-        // Token already expired by 60s.
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256"}"#);
-        let payload = URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{}}}"#, now_secs - 60));
-        let sig = URL_SAFE_NO_PAD.encode(b"sig");
-        let stale = format!("{header}.{payload}.{sig}");
-        std::fs::write(cache_dir.join("stale-ctx"), &stale).expect("token write failed");
-
-        let params = ResolvedParams {
-            url: server.uri(),
-            auth: ResolvedAuth::Password {
-                username: "admin".into(),
-                password: Some("hunter2".into()),
-            },
-            insecure: false,
-            ca_cert_path: None,
-            proxied_entities_chain: None,
-            version_strategy: VersionResolutionStrategy::default(),
-        };
-
-        let client = params
-            .build_client_with_cache("stale-ctx")
-            .await
-            .expect("build_client_with_cache failed");
-        // build_client's Password path called login() and got "fresh-jwt".
-        assert_eq!(
-            client.token().await.as_deref().map(String::as_str),
-            Some("fresh-jwt")
-        );
-    }
-
-    #[test]
-    fn resolve_url_only_succeeds_without_auth() {
-        let result = ResolvedParams::resolve_url_only(
-            Some("https://nifi.example".to_string()),
-            false,
-            None, // no context
-        );
-        let url_params = result.expect("resolve_url_only should succeed without auth");
-        assert_eq!(url_params.url, "https://nifi.example");
-        assert!(!url_params.insecure);
-    }
-
-    #[test]
-    fn resolve_url_only_falls_back_to_context_url() {
-        let ctx = Context {
+    fn context(auth: AuthConfig) -> Context {
+        Context {
             name: "test".into(),
             url: "https://from-ctx.example".into(),
             insecure: true,
-            auth: AuthConfig::Password {
-                username: "u".into(),
-                password: None,
-                password_env: None,
-            },
+            auth,
             ca_cert_path: None,
             proxied_entities_chain: None,
             version_strategy: None,
-        };
-        let result = ResolvedParams::resolve_url_only(None, false, Some(&ctx));
-        let url_params = result.expect("resolve_url_only with context should succeed");
-        assert_eq!(url_params.url, "https://from-ctx.example");
-        assert!(url_params.insecure); // context insecure honoured
+        }
+    }
+
+    fn password_context() -> Context {
+        context(AuthConfig::Password {
+            username: "ctx-user".into(),
+            password: None,
+            password_env: Some("CTX_PW".into()),
+        })
+    }
+
+    fn password(username: &str, value: &str) -> ResolvedAuth {
+        ResolvedAuth::Password {
+            username: username.into(),
+            password: PasswordSource::Value(value.into()),
+        }
     }
 
     #[test]
-    fn resolve_url_only_errors_when_no_url() {
-        let result = ResolvedParams::resolve_url_only(None, false, None);
-        assert!(result.is_err(), "expected error for missing URL");
+    fn auth_precedence() {
+        let none = || creds("", "", "");
+        let ctx = password_context();
+        let cases = [
+            // A token flag beats everything.
+            (
+                creds("u", "p", "flag"),
+                creds("", "", "env"),
+                ResolvedAuth::Token("flag".into()),
+            ),
+            // Any flag beats every environment variable.
+            (
+                creds("u", "p", ""),
+                creds("e", "ep", "env"),
+                password("u", "p"),
+            ),
+            (
+                creds("", "p", ""),
+                creds("e", "ep", "env"),
+                password("e", "p"),
+            ),
+            (
+                creds("", "p", ""),
+                creds("", "", "env"),
+                password("ctx-user", "p"),
+            ),
+            (
+                creds("u", "", ""),
+                creds("", "ep", "env"),
+                password("u", "ep"),
+            ),
+            // The environment beats the context.
+            (
+                none(),
+                creds("e", "ep", "env"),
+                ResolvedAuth::Token("env".into()),
+            ),
+            (none(), creds("e", "ep", ""), password("e", "ep")),
+            (none(), creds("", "ep", ""), password("ctx-user", "ep")),
+            // The context's password is looked up later.
+            (
+                none(),
+                none(),
+                ResolvedAuth::Password {
+                    username: "ctx-user".into(),
+                    password: PasswordSource::ContextEnv {
+                        var: "CTX_PW".into(),
+                        context: "test".into(),
+                    },
+                },
+            ),
+        ];
+        for (i, (flags, env, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(
+                resolve_auth(flags, env, Some(&ctx)).unwrap(),
+                expected,
+                "case {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn password_without_any_username_does_not_replace_other_auth() {
+        let ctx = context(AuthConfig::Mtls {
+            client_identity_path: "id.pem".into(),
+        });
+        let auth = resolve_auth(creds("", "p", ""), creds("", "", ""), Some(&ctx)).unwrap();
+        assert!(matches!(auth, ResolvedAuth::Mtls { .. }));
+        assert!(resolve_auth(creds("", "p", ""), creds("", "", ""), None).is_err());
+    }
+
+    #[test]
+    fn debug_output_hides_secrets() {
+        let auths = [
+            password("admin", "hunter2"),
+            ResolvedAuth::Token("hunter2".into()),
+        ];
+        for auth in auths {
+            let text = format!("{auth:?}");
+            assert!(!text.contains("hunter2"), "{text}");
+        }
+    }
+
+    #[test]
+    fn target_prefers_the_flag_and_falls_back_to_the_context() {
+        let ctx = password_context();
+        let target = Target::resolve(Some("https://flag".into()), false, Some(&ctx)).unwrap();
+        assert_eq!(target.url, "https://flag");
+        let target = Target::resolve(None, false, Some(&ctx)).unwrap();
+        assert_eq!(target.url, "https://from-ctx.example");
+        assert!(target.insecure);
+        assert!(Target::resolve(None, false, None).is_err());
     }
 }

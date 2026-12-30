@@ -1,16 +1,15 @@
-//! Flow portability porcelain — export, import, replace.
+//! `nifictl flow export`, `import` and `replace`.
 //!
-//! Each fn is a thin wrapper over the generated `processgroups()` method
-//! plus the existing `bulk::*_dynamic` helpers. Dry-run branches print
-//! the would-be request via `dry_run::print`. Destructive commands rely
-//! on the dispatch-layer gate (`confirm::run_for_flow`); see [`replace`]
-//! for the contract.
+//! Dry-run previews go to stderr, because stdout carries the exported flow.
 
 use std::io::Write;
 use std::path::Path;
 
+use nifi_rust_client::bulk;
 use nifi_rust_client::dynamic::DynamicClient;
-use serde_json::Value;
+use nifi_rust_client::dynamic::types::{ProcessGroupImportEntity, RegisteredFlowSnapshot};
+use nifi_rust_client::wait::{self, ProcessGroupTargetState, WaitConfig};
+use serde_json::{Value, json};
 
 use crate::dry_run::{self, CliCtx};
 use crate::error::CliError;
@@ -28,7 +27,10 @@ pub async fn export(
     ctx: &CliCtx<'_>,
 ) -> Result<CliOutput, CliError> {
     if ctx.dry_run {
-        let path = format!("/process-groups/{pg_id}/download");
+        let path = format!(
+            "/process-groups/{}/download",
+            dry_run::encode_segment(pg_id)
+        );
         let mut query: Vec<(&str, String)> = Vec::new();
         if include_referenced_services {
             query.push(("includeReferencedServices", "true".to_string()));
@@ -37,13 +39,11 @@ pub async fn export(
             query.push(("includeComponentState", "true".to_string()));
         }
         let url = dry_run::format_url(ctx.base_url, &path, &query);
-        dry_run::print(&mut std::io::stderr(), "GET", &url, None).map_err(CliError::Io)?;
+        preview("GET", &url, None)?;
         return Ok(CliOutput::Empty);
     }
 
-    // `includeComponentState` is honored only by NiFi 2.10.0+; older servers
-    // ignore the (omitted) param. `None` when the flag is unset preserves the
-    // pre-2.10.0 request shape.
+    // Only NiFi 2.10.0+ knows this parameter, so leave it out unless asked.
     let component_state = include_component_state.then_some(true);
     let snapshot: Value = client
         .processgroups()
@@ -55,9 +55,9 @@ pub async fn export(
         Some(path) => {
             let pretty = serde_json::to_string_pretty(&snapshot)
                 .map_err(|e| CliError::User(format!("serialization error: {e}")))?;
-            let mut file = std::fs::File::create(path).map_err(CliError::Io)?;
-            file.write_all(pretty.as_bytes()).map_err(CliError::Io)?;
-            file.write_all(b"\n").map_err(CliError::Io)?;
+            let mut file = std::fs::File::create(path)?;
+            file.write_all(pretty.as_bytes())?;
+            file.write_all(b"\n")?;
             Ok(CliOutput::Empty)
         }
     }
@@ -66,7 +66,7 @@ pub async fn export(
 /// Import a snapshot file as a new child process group under `parent_pg_id`.
 ///
 /// The new child's name is `name` if provided, else the file's stem.
-/// Non-destructive — no confirmation prompt.
+/// Changes nothing that exists, so there is no confirmation prompt.
 pub async fn import(
     client: &DynamicClient,
     parent_pg_id: &str,
@@ -84,11 +84,14 @@ pub async fn import(
         .unwrap_or_else(|| "imported".to_string());
 
     if ctx.dry_run {
-        let path = format!("/process-groups/{parent_pg_id}/process-groups/upload");
+        let path = format!(
+            "/process-groups/{}/process-groups/upload",
+            dry_run::encode_segment(parent_pg_id)
+        );
         let url = dry_run::format_url(ctx.base_url, &path, &[]);
         // A full snapshot can be megabytes; summarise the multipart parts
         // rather than dumping the whole body.
-        let summary = serde_json::json!({
+        let summary = json!({
             "multipart": {
                 "file": format!("<contents of {}>", file.display()),
                 "clientId": "nifictl",
@@ -97,8 +100,7 @@ pub async fn import(
                 "positionY": 0.0,
             }
         });
-        dry_run::print(&mut std::io::stderr(), "POST", &url, Some(&summary))
-            .map_err(CliError::Io)?;
+        preview("POST", &url, Some(&summary))?;
         return Ok(CliOutput::Empty);
     }
 
@@ -123,71 +125,80 @@ pub async fn import(
         )
         .await?;
 
-    let value = serde_json::to_value(&entity)
-        .map_err(|e| CliError::User(format!("serialization error: {e}")))?;
-    Ok(CliOutput::Single(value))
+    CliOutput::from_entity(&entity)
 }
 
-/// Short prompt description, shared with main.rs's pre-client confirm gate.
+/// Print one request of a dry run to stderr.
+fn preview(method: &str, url: &str, body: Option<&Value>) -> Result<(), CliError> {
+    Ok(dry_run::print(&mut std::io::stderr(), method, url, body)?)
+}
+
+/// What the confirmation prompt says `replace` will do.
 pub fn replace_what(pg_id: &str) -> String {
     format!("replace contents of process group '{pg_id}'")
 }
 
 /// Overwrite a process group's contents with a snapshot file.
 ///
-/// **Destructive.** The `Commands::Flow` arm in `dispatch.rs` runs
-/// [`crate::confirm::run_for_flow`] before reaching this function. There
-/// is no internal gate — direct callers (tests, future library use) are
-/// responsible for gating themselves. `stop_first` handled in Task 9.
+/// With `stop_first`, stop the group, wait for it to stop, replace the
+/// contents and start it again. The caller has already asked for
+/// confirmation.
 pub async fn replace(
     client: &DynamicClient,
     pg_id: &str,
     file: &Path,
     stop_first: bool,
+    wait: WaitConfig,
     ctx: &CliCtx<'_>,
 ) -> Result<CliOutput, CliError> {
     if ctx.dry_run {
-        if stop_first {
-            // 0. stop
-            let stop_url =
-                dry_run::format_url(ctx.base_url, &format!("/flow/process-groups/{pg_id}"), &[]);
-            let stop_body = serde_json::json!({ "id": pg_id, "state": "STOPPED" });
-            dry_run::print(&mut std::io::stderr(), "PUT", &stop_url, Some(&stop_body))
-                .map_err(CliError::Io)?;
-        }
-        // 1. GET the target to show where the revision comes from.
-        let get_url = dry_run::format_url(ctx.base_url, &format!("/process-groups/{pg_id}"), &[]);
-        dry_run::print(&mut std::io::stderr(), "GET", &get_url, None).map_err(CliError::Io)?;
-        // 2. PUT the replace — summarise rather than inlining the snapshot.
-        let put_url = dry_run::format_url(
-            ctx.base_url,
-            &format!("/process-groups/{pg_id}/flow-contents"),
-            &[],
-        );
-        let put_body = serde_json::json!({
-            "disconnectedNodeAcknowledged": false,
-            "processGroupRevision": { "version": "<fetched from GET above>" },
-            "versionedFlowSnapshot": format!("<contents of {}>", file.display()),
-        });
-        dry_run::print(&mut std::io::stderr(), "PUT", &put_url, Some(&put_body))
-            .map_err(CliError::Io)?;
-        if stop_first {
-            // 3. start
-            let start_url =
-                dry_run::format_url(ctx.base_url, &format!("/flow/process-groups/{pg_id}"), &[]);
-            let start_body = serde_json::json!({ "id": pg_id, "state": "RUNNING" });
-            dry_run::print(&mut std::io::stderr(), "PUT", &start_url, Some(&start_body))
-                .map_err(CliError::Io)?;
-        }
+        preview_replace(pg_id, file, stop_first, ctx)?;
         return Ok(CliOutput::Empty);
     }
 
-    // 0. Stop (if --stop-first).
-    if stop_first {
-        nifi_rust_client::bulk::stop_process_group_dynamic(client, pg_id).await?;
+    // Read the snapshot first. A bad file must not leave the group stopped.
+    let snapshot = read_snapshot(file)?;
+    if !stop_first {
+        return replace_contents(client, pg_id, snapshot).await;
     }
 
-    // 1. Fetch current revision.
+    bulk::stop_process_group_dynamic(client, pg_id).await?;
+    let replaced = async {
+        wait::process_group_state_dynamic(client, pg_id, ProcessGroupTargetState::Stopped, wait)
+            .await?;
+        replace_contents(client, pg_id, snapshot).await
+    }
+    .await
+    .inspect_err(|_| {
+        eprintln!(
+            "warning: the flow was not replaced and process group '{pg_id}' is still stopped; \
+             start it with 'nifictl ops start-pg {pg_id}'"
+        );
+    })?;
+    bulk::start_process_group_dynamic(client, pg_id)
+        .await
+        .inspect_err(|_| {
+            eprintln!(
+                "warning: the flow was replaced, but process group '{pg_id}' is still stopped \
+                 because the restart failed"
+            );
+        })?;
+    Ok(replaced)
+}
+
+fn read_snapshot(file: &Path) -> Result<RegisteredFlowSnapshot, CliError> {
+    let content = std::fs::read_to_string(file)
+        .map_err(|e| CliError::User(format!("failed to read {}: {e}", file.display())))?;
+    serde_json::from_str(&content)
+        .map_err(|e| CliError::User(format!("invalid snapshot JSON in {}: {e}", file.display())))
+}
+
+/// Send the snapshot, using the group's current revision.
+async fn replace_contents(
+    client: &DynamicClient,
+    pg_id: &str,
+    snapshot: RegisteredFlowSnapshot,
+) -> Result<CliOutput, CliError> {
     let pg = client.processgroups().get_process_group(pg_id).await?;
     let revision = pg.revision.ok_or_else(|| {
         CliError::User(format!(
@@ -195,18 +206,8 @@ pub async fn replace(
         ))
     })?;
 
-    // 2. Read and parse the snapshot.
-    let content = std::fs::read_to_string(file)
-        .map_err(|e| CliError::User(format!("failed to read {}: {e}", file.display())))?;
-    let snapshot: nifi_rust_client::dynamic::types::RegisteredFlowSnapshot =
-        serde_json::from_str(&content).map_err(|e| {
-            CliError::User(format!("invalid snapshot JSON in {}: {e}", file.display()))
-        })?;
-
-    // 3. Assemble the ProcessGroupImportEntity and PUT.
-    // `ProcessGroupImportEntity` is `#[non_exhaustive]`; construct via
-    // `Default::default()` + field assignments.
-    let mut body = nifi_rust_client::dynamic::types::ProcessGroupImportEntity::default();
+    // The type is `#[non_exhaustive]`, so it has no struct literal here.
+    let mut body = ProcessGroupImportEntity::default();
     body.disconnected_node_acknowledged = Some(false);
     body.process_group_revision = Some(revision);
     body.versioned_flow_snapshot = Some(snapshot);
@@ -214,44 +215,54 @@ pub async fn replace(
         .processgroups()
         .replace_process_group(pg_id, &body)
         .await?;
+    CliOutput::from_entity(&entity)
+}
 
-    // 4. Restart (if --stop-first). A failure here does NOT undo the replace;
-    //    surface a distinct error so the operator sees the partial state.
-    if stop_first
-        && let Err(e) = nifi_rust_client::bulk::start_process_group_dynamic(client, pg_id).await
-    {
-        return Err(CliError::User(format!(
-            "flow replaced, but restart failed: {e}"
-        )));
+/// Print the requests `replace` would send, in order.
+fn preview_replace(
+    pg_id: &str,
+    file: &Path,
+    stop_first: bool,
+    ctx: &CliCtx<'_>,
+) -> Result<(), CliError> {
+    let id = dry_run::encode_segment(pg_id);
+    let url = |path: String| dry_run::format_url(ctx.base_url, &path, &[]);
+    let set_state = |state: &str| {
+        preview(
+            "PUT",
+            &url(format!("/flow/process-groups/{id}")),
+            Some(&json!({ "id": pg_id, "state": state })),
+        )
+    };
+
+    if stop_first {
+        set_state("STOPPED")?;
+        eprintln!("  + would then wait for process group '{pg_id}' state=STOPPED");
     }
-
-    let value = serde_json::to_value(&entity)
-        .map_err(|e| CliError::User(format!("serialization error: {e}")))?;
-    Ok(CliOutput::Single(value))
+    // The GET shows where the revision comes from.
+    preview("GET", &url(format!("/process-groups/{id}")), None)?;
+    // Name the snapshot file instead of printing its content.
+    preview(
+        "PUT",
+        &url(format!("/process-groups/{id}/flow-contents")),
+        Some(&json!({
+            "disconnectedNodeAcknowledged": false,
+            "processGroupRevision": { "version": "<fetched from GET above>" },
+            "versionedFlowSnapshot": format!("<contents of {}>", file.display()),
+        })),
+    )?;
+    if stop_first {
+        set_state("RUNNING")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nifi_rust_client::NifiClientBuilder;
-    use serde_json::json;
+    use crate::test_support::{ctx, dynamic_client_on};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    async fn dynamic_client_on(mock: &MockServer, version: &str) -> DynamicClient {
-        Mock::given(method("GET"))
-            .and(path("/nifi-api/flow/about"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "about": { "title": "NiFi", "version": version }
-            })))
-            .mount(mock)
-            .await;
-        let client = NifiClientBuilder::new(&mock.uri())
-            .unwrap()
-            .build()
-            .unwrap();
-        DynamicClient::from_client(client).await.unwrap()
-    }
 
     #[tokio::test]
     async fn export_to_stdout_returns_single_value() {
@@ -264,13 +275,9 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = dynamic_client_on(&mock, "2.9.0").await;
+        let client = dynamic_client_on(&mock).await;
         let base_url = mock.uri();
-        let ctx = CliCtx {
-            dry_run: false,
-            yes: false,
-            base_url: &base_url,
-        };
+        let ctx = ctx(&base_url, false);
         let result = export(&client, "pg-1", None, false, false, &ctx)
             .await
             .unwrap();
@@ -292,13 +299,9 @@ mod tests {
             .await;
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("export.json");
-        let client = dynamic_client_on(&mock, "2.9.0").await;
+        let client = dynamic_client_on(&mock).await;
         let base_url = mock.uri();
-        let ctx = CliCtx {
-            dry_run: false,
-            yes: false,
-            base_url: &base_url,
-        };
+        let ctx = ctx(&base_url, false);
         let result = export(&client, "pg-2", Some(&out), false, false, &ctx)
             .await
             .unwrap();
@@ -317,13 +320,9 @@ mod tests {
             .expect(0)
             .mount(&mock)
             .await;
-        let client = dynamic_client_on(&mock, "2.9.0").await;
+        let client = dynamic_client_on(&mock).await;
         let base_url = mock.uri();
-        let ctx = CliCtx {
-            dry_run: true,
-            yes: false,
-            base_url: &base_url,
-        };
+        let ctx = ctx(&base_url, true);
         let result = export(&client, "pg-3", None, false, false, &ctx)
             .await
             .unwrap();
@@ -349,13 +348,9 @@ mod tests {
         let snap = dir.path().join("snap.json");
         std::fs::write(&snap, r#"{"flowContents": {"name": "x"}}"#).unwrap();
 
-        let client = dynamic_client_on(&mock, "2.9.0").await;
+        let client = dynamic_client_on(&mock).await;
         let base_url = mock.uri();
-        let ctx = CliCtx {
-            dry_run: false,
-            yes: false,
-            base_url: &base_url,
-        };
+        let ctx = ctx(&base_url, false);
         let result = import(&client, "parent-1", &snap, Some("imported"), &ctx)
             .await
             .unwrap();
@@ -379,15 +374,11 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = dynamic_client_on(&mock, "2.9.0").await;
+        let client = dynamic_client_on(&mock).await;
         let base_url = mock.uri();
-        let ctx = CliCtx {
-            dry_run: true,
-            yes: false,
-            base_url: &base_url,
-        };
-        // Pass a path that does NOT exist — dry-run must NOT try to read it.
-        let bogus = std::path::Path::new("/tmp/definitely-does-not-exist-task7.json");
+        let ctx = ctx(&base_url, true);
+        // A dry run must not read the file, so a missing one is fine.
+        let bogus = Path::new("/no/such/snapshot.json");
         let result = import(&client, "parent-2", bogus, Some("imported"), &ctx)
             .await
             .unwrap();
@@ -423,14 +414,12 @@ mod tests {
         let snap = dir.path().join("snap.json");
         std::fs::write(&snap, r#"{"flowContents": {"name": "x"}}"#).unwrap();
 
-        let client = dynamic_client_on(&mock, "2.9.0").await;
+        let client = dynamic_client_on(&mock).await;
         let base_url = mock.uri();
-        let ctx = CliCtx {
-            dry_run: false,
-            yes: true,
-            base_url: &base_url,
-        };
-        let result = replace(&client, "pg-1", &snap, false, &ctx).await.unwrap();
+        let ctx = ctx(&base_url, false);
+        let result = replace(&client, "pg-1", &snap, false, WaitConfig::default(), &ctx)
+            .await
+            .unwrap();
         match result {
             CliOutput::Single(v) => {
                 assert_eq!(
@@ -463,19 +452,17 @@ mod tests {
         let snap = dir.path().join("snap.json");
         std::fs::write(&snap, r#"{}"#).unwrap();
 
-        let client = dynamic_client_on(&mock, "2.9.0").await;
+        let client = dynamic_client_on(&mock).await;
         let base_url = mock.uri();
-        let ctx = CliCtx {
-            dry_run: true,
-            yes: true,
-            base_url: &base_url,
-        };
-        let result = replace(&client, "pg-2", &snap, false, &ctx).await.unwrap();
+        let ctx = ctx(&base_url, true);
+        let result = replace(&client, "pg-2", &snap, false, WaitConfig::default(), &ctx)
+            .await
+            .unwrap();
         assert!(matches!(result, CliOutput::Empty));
     }
 
     #[tokio::test]
-    async fn replace_stop_first_happy_path_sends_four_requests() {
+    async fn replace_stop_first_happy_path_stops_replaces_and_starts() {
         let mock = MockServer::start().await;
         // 1. stop
         Mock::given(method("PUT"))
@@ -489,15 +476,16 @@ mod tests {
             .expect(1)
             .mount(&mock)
             .await;
-        // 2. GET revision
+        // 2. GET, once to see the group stopped and once for the revision
         Mock::given(method("GET"))
             .and(path("/nifi-api/process-groups/pg-1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": "pg-1",
                 "revision": { "version": 7 },
+                "runningCount": 0,
                 "component": {}
             })))
-            .expect(1)
+            .expect(2)
             .mount(&mock)
             .await;
         // 3. PUT replace
@@ -526,19 +514,17 @@ mod tests {
         let snap = dir.path().join("snap.json");
         std::fs::write(&snap, r#"{"flowContents": {}}"#).unwrap();
 
-        let client = dynamic_client_on(&mock, "2.9.0").await;
+        let client = dynamic_client_on(&mock).await;
         let base_url = mock.uri();
-        let ctx = CliCtx {
-            dry_run: false,
-            yes: true,
-            base_url: &base_url,
-        };
-        let result = replace(&client, "pg-1", &snap, true, &ctx).await.unwrap();
+        let ctx = ctx(&base_url, false);
+        let result = replace(&client, "pg-1", &snap, true, WaitConfig::default(), &ctx)
+            .await
+            .unwrap();
         assert!(matches!(result, CliOutput::Single(_)));
     }
 
     #[tokio::test]
-    async fn replace_stop_first_restart_failure_surfaces_clear_error() {
+    async fn replace_stop_first_restart_failure_returns_the_original_error() {
         let mock = MockServer::start().await;
         // stop OK
         Mock::given(method("PUT"))
@@ -557,9 +543,10 @@ mod tests {
             .and(path("/nifi-api/process-groups/pg-2"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": "pg-2",
-                "revision": { "version": 1 }
+                "revision": { "version": 1 },
+                "runningCount": 0
             })))
-            .expect(1)
+            .expect(2)
             .mount(&mock)
             .await;
         // PUT replace OK
@@ -586,24 +573,15 @@ mod tests {
         let snap = dir.path().join("snap.json");
         std::fs::write(&snap, r#"{"flowContents": {}}"#).unwrap();
 
-        let client = dynamic_client_on(&mock, "2.9.0").await;
+        let client = dynamic_client_on(&mock).await;
         let base_url = mock.uri();
-        let ctx = CliCtx {
-            dry_run: false,
-            yes: true,
-            base_url: &base_url,
-        };
-        let err = replace(&client, "pg-2", &snap, true, &ctx)
+        let ctx = ctx(&base_url, false);
+        let err = replace(&client, "pg-2", &snap, true, WaitConfig::default(), &ctx)
             .await
             .unwrap_err();
         match err {
-            CliError::User(msg) => {
-                assert!(
-                    msg.starts_with("flow replaced, but restart failed:"),
-                    "message should surface partial success: {msg}"
-                );
-            }
-            other => panic!("expected User, got {other:?}"),
+            CliError::Nifi(nifi_rust_client::NifiError::Conflict { .. }) => {}
+            other => panic!("expected the original error, got {other:?}"),
         }
     }
 
@@ -620,46 +598,12 @@ mod tests {
         let snap = dir.path().join("snap.json");
         std::fs::write(&snap, r#"{}"#).unwrap();
 
-        let client = dynamic_client_on(&mock, "2.9.0").await;
+        let client = dynamic_client_on(&mock).await;
         let base_url = mock.uri();
-        let ctx = CliCtx {
-            dry_run: true,
-            yes: true,
-            base_url: &base_url,
-        };
-        let result = replace(&client, "pg-3", &snap, true, &ctx).await.unwrap();
+        let ctx = ctx(&base_url, true);
+        let result = replace(&client, "pg-3", &snap, true, WaitConfig::default(), &ctx)
+            .await
+            .unwrap();
         assert!(matches!(result, CliOutput::Empty));
-    }
-
-    /// Pin the invariant that flow porcelain dry-run output goes to stderr.
-    /// This protects against regressing `nifictl --dry-run flow export | jq`
-    /// (data on stdout, diagnostics on stderr).
-    #[test]
-    fn dry_run_print_sites_use_stderr() {
-        // Scan only the implementation code (before the test module).
-        // Split at "mod tests" to exclude test code that might reference stdout.
-        let full_src = include_str!("flow.rs");
-        let impl_src = full_src
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or("");
-
-        // Count actual function calls: dry_run::print(&mut std::io::stderr(), ...)
-        // There are 6 sites in export, import, and replace (including stop_first variants).
-        let stderr_print_sites = impl_src
-            .matches("dry_run::print(&mut std::io::stderr()")
-            .count();
-        let stdout_print_sites = impl_src
-            .matches("dry_run::print(&mut std::io::stdout()")
-            .count();
-
-        assert_eq!(
-            stdout_print_sites, 0,
-            "all dry_run::print sites must use stderr, not stdout; found {stdout_print_sites} stdout calls"
-        );
-        assert!(
-            stderr_print_sites >= 6,
-            "expected at least 6 dry_run::print(&mut std::io::stderr()...) sites, found {stderr_print_sites}"
-        );
     }
 }

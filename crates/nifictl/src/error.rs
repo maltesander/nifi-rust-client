@@ -14,8 +14,7 @@ pub enum CliError {
     Config(ConfigError),
     /// An I/O error (e.g. reading a certificate file).
     Io(std::io::Error),
-    /// A user-facing error message (not a bug — e.g. missing required flag
-    /// or cancelled interactively by the user).
+    /// A message for the user, e.g. a missing flag or a cancelled prompt.
     User(String),
 }
 
@@ -55,12 +54,13 @@ impl CliError {
         match self {
             CliError::Nifi(NifiError::Unauthorized { .. }) => Some("run 'nifictl login'"),
             CliError::Nifi(NifiError::Forbidden { .. }) => {
-                Some("user lacks the required NiFi policy — check /users in the UI")
+                Some("user lacks the required NiFi policy; check /users in the UI")
             }
             CliError::Nifi(NifiError::NotFound { .. }) => Some(
                 "verify the id; use 'nifictl <resource> --help' to find list-style verbs, \
                  or 'nifictl status' for the NiFi version",
             ),
+            CliError::Nifi(NifiError::Auth { .. }) => Some("check the username and password"),
             CliError::Nifi(NifiError::InvalidCertificate { .. }) => {
                 Some("pass --insecure for dev environments only")
             }
@@ -146,7 +146,7 @@ mod tests {
         });
         assert_eq!(
             e.hint(),
-            Some("user lacks the required NiFi policy — check /users in the UI")
+            Some("user lacks the required NiFi policy; check /users in the UI")
         );
     }
 
@@ -175,9 +175,7 @@ mod tests {
 
     #[test]
     fn hint_for_user_body_file_parse_error_is_none() {
-        // CliError::User with a body-file parse message is passthrough;
-        // the "include file path + line:col" requirement is already
-        // satisfied by serde_json::Error's Display — no hint to add.
+        // The message already contains the file, line and column.
         let e = CliError::User(
             "invalid JSON in /path/to/body.json: expected value at line 3 column 5".to_string(),
         );
