@@ -1,18 +1,31 @@
+/// Format generated Rust code. Panics if the code does not parse, because that is
+/// always a bug in an emitter. The rejected code is kept in a file for inspection.
+#[track_caller]
 pub fn format_source(src: &str) -> String {
     match syn::parse_file(src) {
         Ok(file) => prettyplease::unparse(&file),
-        Err(_) => src.to_string(),
+        Err(e) => {
+            let dump = std::env::temp_dir().join("nifi-openapi-gen-invalid.rs");
+            let saved = match std::fs::write(&dump, src) {
+                Ok(()) => format!("see {}", dump.display()),
+                Err(io) => format!("could not save it: {io}"),
+            };
+            panic!("nifi-openapi-gen: generated code is not valid Rust: {e} ({saved})")
+        }
     }
 }
 
-/// Escape Rust keywords by prefixing with `r#`.
+/// Turn a name that is a Rust keyword into a valid identifier.
 pub(crate) fn escape_keyword(name: &str) -> String {
     match name {
-        "type" | "ref" | "use" | "mod" | "fn" | "let" | "match" | "for" | "if" | "else"
-        | "return" | "struct" | "enum" | "impl" | "trait" | "pub" | "super" | "self" | "crate"
-        | "where" | "true" | "false" | "in" | "loop" | "while" | "break" | "continue" | "mut"
-        | "move" | "async" | "await" | "dyn" | "box" | "const" | "static" | "extern" | "unsafe"
-        | "as" => format!("r#{name}"),
+        // These four cannot be raw identifiers.
+        "self" | "Self" | "super" | "crate" => format!("{name}_"),
+        "abstract" | "as" | "async" | "await" | "become" | "box" | "break" | "const"
+        | "continue" | "do" | "dyn" | "else" | "enum" | "extern" | "false" | "final" | "fn"
+        | "for" | "gen" | "if" | "impl" | "in" | "let" | "loop" | "macro" | "match" | "mod"
+        | "move" | "mut" | "override" | "priv" | "pub" | "ref" | "return" | "static" | "struct"
+        | "trait" | "true" | "try" | "type" | "typeof" | "unsafe" | "unsized" | "use"
+        | "virtual" | "where" | "while" | "yield" => format!("r#{name}"),
         _ => name.to_string(),
     }
 }
@@ -331,5 +344,28 @@ mod tests {
     #[test]
     fn escape_keyword_passes_through_normal() {
         assert_eq!(escape_keyword("name"), "name");
+    }
+
+    #[test]
+    fn escape_keyword_covers_all_strict_and_reserved_keywords() {
+        for word in [
+            "abstract", "gen", "try", "yield", "macro", "virtual", "final", "priv", "typeof",
+        ] {
+            assert_eq!(escape_keyword(word), format!("r#{word}"));
+        }
+    }
+
+    /// `r#self` is not valid Rust.
+    #[test]
+    fn escape_keyword_uses_a_suffix_where_raw_identifiers_are_not_allowed() {
+        for word in ["self", "Self", "super", "crate"] {
+            assert_eq!(escape_keyword(word), format!("{word}_"));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "generated code is not valid Rust: ")]
+    fn format_source_panics_on_invalid_code() {
+        format_source("pub fn broken( {}");
     }
 }
