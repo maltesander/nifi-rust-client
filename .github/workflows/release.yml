@@ -50,6 +50,8 @@ jobs:
       - run: cargo test --workspace --all-features --exclude nifi-integration-tests
       # Static mode. The run above enables `dynamic`, which compiles these tests out.
       - run: cargo test -p nifi-rust-client
+      # Builds the crates exactly as they will be published.
+      - run: cargo package -p nifi-openapi-gen -p nifi-rust-client -p nifictl
 
   publish:
     name: Publish to crates.io
@@ -78,7 +80,10 @@ jobs:
             fi
           done
           if [ ${#packages[@]} -gt 0 ]; then
-            cargo publish "${packages[@]}"
+            # Without --no-verify, the build scripts of all dependencies would
+            # run with the token in their environment. The verify job has built
+            # the packages already.
+            cargo publish --no-verify "${packages[@]}"
           fi
 
   github-release:
