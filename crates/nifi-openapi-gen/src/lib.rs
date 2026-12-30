@@ -44,6 +44,8 @@ pub mod repo;
 pub mod spec_set;
 #[doc(hidden)]
 pub mod util;
+#[doc(hidden)]
+pub mod version_ranges;
 
 // ── Backward-compatible flat re-exports ──
 // Used by generate.rs binary and the generator's own integration tests.

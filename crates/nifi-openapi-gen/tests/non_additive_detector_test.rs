@@ -325,6 +325,7 @@ fn overrides_silence_matching_change() {
         type_name: "AboutDto".to_string(),
         field: "build_tag".to_string(),
         reason: "field was deprecated in 2.7 and server stopped sending it".to_string(),
+        replaced_by: None,
     });
     assert!(overrides.allows(&change));
 }
@@ -343,6 +344,7 @@ fn overrides_do_not_match_different_location() {
         type_name: "AboutDto".to_string(),
         field: "some_other_field".to_string(),
         reason: "unrelated".to_string(),
+        replaced_by: None,
     });
     assert!(!overrides.allows(&change));
 }
@@ -519,6 +521,7 @@ fn canonicalize_or_panic_respects_overrides() {
         type_name: "AboutDto".to_string(),
         field: "build_tag".to_string(),
         reason: "deprecated, dropped server-side in 2.7".to_string(),
+        replaced_by: None,
     });
     let canonical = canonicalize_or_panic(
         &[("2.6.0".to_string(), spec_a), ("2.7.2".to_string(), spec_b)],
@@ -647,7 +650,7 @@ fn override_hint_can_be_pasted_into_approved() {
         snippet,
         "NonAdditiveOverride::QueryParamRemoved { method: HttpMethod::Post, \
          path: \"/flow/about\".to_string(), param: \"verbose\".to_string(), \
-         reason: \"<why this is safe>\".to_string(), }"
+         reason: \"<why this is safe>\".to_string(), replaced_by: None, }"
     );
 }
 
@@ -659,10 +662,25 @@ fn an_override_only_matches_its_own_location() {
         path: "/flow/about".to_string(),
         param: param.to_string(),
         reason: "unused".to_string(),
+        replaced_by: None,
     };
     let mut overrides = NonAdditiveOverrides::empty();
     overrides.allow(entry("other"));
     assert!(!overrides.allows(&change));
     overrides.allow(entry("verbose"));
+    assert!(overrides.allows(&change));
+}
+
+#[test]
+fn allows_ignores_replacement() {
+    let change = single_endpoint_change(|s| s.tags[0].endpoints[0].query_params.clear());
+    let mut overrides = NonAdditiveOverrides::empty();
+    overrides.allow(NonAdditiveOverride::QueryParamRemoved {
+        method: HttpMethod::Post,
+        path: "/flow/about".to_string(),
+        param: "verbose".to_string(),
+        reason: "renamed".to_string(),
+        replaced_by: Some("detailed".to_string()),
+    });
     assert!(overrides.allows(&change));
 }

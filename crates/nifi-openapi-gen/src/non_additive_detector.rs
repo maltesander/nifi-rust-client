@@ -382,6 +382,7 @@ impl NonAdditiveChange {
                 method,
                 path,
                 reason,
+                replaced_by: None,
             },
             Self::TypeRemoved { type_name, .. } => {
                 NonAdditiveOverride::TypeRemoved { type_name, reason }
@@ -392,6 +393,7 @@ impl NonAdditiveChange {
                 type_name,
                 field,
                 reason,
+                replaced_by: None,
             },
             Self::FieldTypeChanged {
                 type_name, field, ..
@@ -427,6 +429,7 @@ impl NonAdditiveChange {
                 path,
                 param,
                 reason,
+                replaced_by: None,
             },
             Self::RequestTypeChanged { method, path, .. } => {
                 NonAdditiveOverride::RequestTypeChanged {

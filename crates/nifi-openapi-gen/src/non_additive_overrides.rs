@@ -18,6 +18,8 @@ pub enum NonAdditiveOverride {
         method: HttpMethod,
         path: String,
         reason: String,
+        /// Name of the method, field or parameter that took over, for the docs.
+        replaced_by: Option<String>,
     },
     TypeRemoved {
         type_name: String,
@@ -27,6 +29,8 @@ pub enum NonAdditiveOverride {
         type_name: String,
         field: String,
         reason: String,
+        /// Name of the method, field or parameter that took over, for the docs.
+        replaced_by: Option<String>,
     },
     FieldTypeChanged {
         type_name: String,
@@ -52,6 +56,8 @@ pub enum NonAdditiveOverride {
         path: String,
         param: String,
         reason: String,
+        /// Name of the method, field or parameter that took over, for the docs.
+        replaced_by: Option<String>,
     },
     RequestTypeChanged {
         method: HttpMethod,
@@ -95,7 +101,7 @@ impl NonAdditiveOverrides {
     pub fn allows(&self, change: &NonAdditiveChange) -> bool {
         self.entries
             .iter()
-            .any(|entry| *entry == change.to_override(entry.reason()))
+            .any(|entry| entry.same_change_as(&change.to_override("")))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &NonAdditiveOverride> {
@@ -110,6 +116,43 @@ impl NonAdditiveOverride {
         format!("NonAdditiveOverride::{self:#?}")
             .replace("method: ", "method: HttpMethod::")
             .replace("\",\n", "\".to_string(),\n")
+    }
+
+    /// Whether both entries are about the same change. Ignores the reason and the
+    /// replacement, which only explain it.
+    fn same_change_as(&self, other: &Self) -> bool {
+        self.clone().without_explanation() == other.clone().without_explanation()
+    }
+
+    fn without_explanation(mut self) -> Self {
+        match &mut self {
+            Self::EndpointRemoved {
+                reason,
+                replaced_by,
+                ..
+            }
+            | Self::FieldRemoved {
+                reason,
+                replaced_by,
+                ..
+            }
+            | Self::QueryParamRemoved {
+                reason,
+                replaced_by,
+                ..
+            } => {
+                reason.clear();
+                *replaced_by = None;
+            }
+            Self::TypeRemoved { reason, .. }
+            | Self::FieldTypeChanged { reason, .. }
+            | Self::EnumVariantRemoved { reason, .. }
+            | Self::TypeKindChanged { reason, .. }
+            | Self::EndpointTagChanged { reason, .. }
+            | Self::RequestTypeChanged { reason, .. }
+            | Self::ResponseTypeChanged { reason, .. } => reason.clear(),
+        }
+        self
     }
 
     pub fn reason(&self) -> &str {
