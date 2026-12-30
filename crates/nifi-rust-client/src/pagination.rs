@@ -1,30 +1,42 @@
 //! Pagination helpers for NiFi REST endpoints.
 //!
-//! Currently provides `HistoryPaginator` for walking
-//! `GET /flow/history` one page (or one action) at a time. See
-//! `flow_history` for the static-mode constructor and
-//! `flow_history_dynamic` (requires `dynamic` feature) for the
-//! dynamic-mode constructor.
+//! [`HistoryPaginator`] walks `GET /flow/history` one page or one action at a
+//! time. Create it with `flow_history` in static mode or `flow_history_dynamic`
+//! with the `dynamic` feature.
 //!
-//! The paginator is a thin state machine: one HTTP call per page,
-//! offset advanced by `page_size`, termination by any of
-//! (a) empty page, (b) short page, (c) offset reached `total`.
-//! Retries are handled per-request by the underlying [`crate::NifiClient`];
-//! the paginator adds no retry logic of its own.
+//! Each page is one HTTP call. The walk ends at an empty page, at a page shorter
+//! than `page_size`, or when the offset reaches the reported total. Failed
+//! requests are retried only by the client's own retry policy.
+//!
+//! ```no_run
+//! # #[cfg(not(feature = "dynamic"))]
+//! # async fn example(client: nifi_rust_client::NifiClient) -> Result<(), nifi_rust_client::NifiError> {
+//! use nifi_rust_client::pagination::{HistoryFilter, flow_history};
+//!
+//! let mut history = flow_history(&client, HistoryFilter::default(), 100);
+//! while let Some(page) = history.next_page().await? {
+//!     for action in page {
+//!         println!("{action:?}");
+//!     }
+//! }
+//! # Ok(())
+//! # }
+//! ```
 
 use std::collections::VecDeque;
 
-#[cfg(feature = "dynamic")]
-use crate::dynamic::types::ActionEntity;
 use crate::error::NifiError;
+use crate::mode::types::ActionEntity;
+
 #[cfg(not(feature = "dynamic"))]
-use crate::types::ActionEntity;
+pub use helpers::flow_history;
+#[cfg(feature = "dynamic")]
+pub use helpers::flow_history as flow_history_dynamic;
 
 /// Boxed future returned by the fetch closures in this module.
 ///
-/// Using `Pin<Box<dyn Future>>` sidesteps chained-`impl Trait` lifetime
-/// issues in the constructor return types. One allocation per page —
-/// negligible against the HTTP round trip.
+/// Boxing gives the constructor a nameable return type. It costs one allocation
+/// per page.
 type BoxedFetchFuture<'a> = std::pin::Pin<
     Box<dyn core::future::Future<Output = Result<HistoryPage, NifiError>> + Send + 'a>,
 >;
@@ -127,7 +139,7 @@ where
     /// Fetch the next page of actions.
     ///
     /// Returns `Ok(None)` once the history is exhausted. Idempotent
-    /// after exhaustion — further calls return `Ok(None)` without
+    /// after exhaustion: further calls return `Ok(None)` without
     /// issuing a request.
     pub async fn next_page(&mut self) -> Result<Option<Vec<ActionEntity>>, NifiError> {
         if self.exhausted {
@@ -170,102 +182,43 @@ where
     }
 }
 
-/// Build a [`HistoryPaginator`] backed by a static-mode [`crate::NifiClient`].
-///
-/// Each page is fetched by calling `client.flow().query_history(...)`
-/// with the provided `filter` and the current offset/page_size. Missing
-/// `actions` or `total` fields in the response surface as
-/// [`NifiError::MissingField`] via the [`crate::require!`] macro.
-///
-/// # Example
-///
-/// ```no_run
-/// use nifi_rust_client::{NifiClientBuilder, NifiError};
-/// use nifi_rust_client::pagination::{flow_history, HistoryFilter};
-///
-/// # async fn example() -> Result<(), NifiError> {
-/// let client = NifiClientBuilder::new("https://nifi.example.com:8443")?.build()?;
-/// client.login("admin", "adminpassword123").await?;
-///
-/// let mut pag = flow_history(&client, HistoryFilter::default(), 100);
-/// while let Some(page) = pag.next_page().await? {
-///     for action in page {
-///         println!("{action:?}");
-///     }
-/// }
-/// # Ok(())
-/// # }
-/// ```
-#[cfg(not(feature = "dynamic"))]
-pub fn flow_history<'a>(
-    client: &'a crate::NifiClient,
-    filter: HistoryFilter,
-    page_size: u32,
-) -> HistoryPaginator<impl FnMut(u32, u32) -> BoxedFetchFuture<'a> + 'a> {
+mod helpers {
+    use super::{BoxedFetchFuture, HistoryFilter, HistoryPage, HistoryPaginator};
+    use crate::mode::Client;
     use crate::require;
-    let fetch = move |offset: u32, count: u32| -> BoxedFetchFuture<'a> {
-        let filter = filter.clone();
-        Box::pin(async move {
-            let offset_s = offset.to_string();
-            let count_s = count.to_string();
-            let resp = client
-                .flow()
-                .query_history(
-                    &offset_s,
-                    &count_s,
-                    filter.sort_column.as_deref(),
-                    filter.sort_order.as_deref(),
-                    filter.start_date.as_deref(),
-                    filter.end_date.as_deref(),
-                    filter.user_identity.as_deref(),
-                    filter.source_id.as_deref(),
-                )
-                .await?;
-            let actions = require!(resp.actions).clone();
-            let total = *require!(resp.total);
-            Ok(HistoryPage { actions, total })
-        })
-    };
-    HistoryPaginator::from_fetcher(fetch, page_size)
-}
 
-/// Build a [`HistoryPaginator`] backed by a dynamic-mode
-/// [`crate::dynamic::DynamicClient`].
-///
-/// Same iteration semantics as `flow_history`. Missing `actions` /
-/// `total` fields in the response surface as
-/// [`NifiError::MissingField`] via the [`crate::require!`] macro.
-#[cfg(feature = "dynamic")]
-pub fn flow_history_dynamic<'a>(
-    client: &'a crate::dynamic::DynamicClient,
-    filter: HistoryFilter,
-    page_size: u32,
-) -> HistoryPaginator<impl FnMut(u32, u32) -> BoxedFetchFuture<'a> + 'a> {
-    use crate::require;
-    let fetch = move |offset: u32, count: u32| -> BoxedFetchFuture<'a> {
-        let filter = filter.clone();
-        Box::pin(async move {
-            let offset_s = offset.to_string();
-            let count_s = count.to_string();
-            let resp = client
-                .flow()
-                .query_history(
-                    &offset_s,
-                    &count_s,
-                    filter.sort_column.as_deref(),
-                    filter.sort_order.as_deref(),
-                    filter.start_date.as_deref(),
-                    filter.end_date.as_deref(),
-                    filter.user_identity.as_deref(),
-                    filter.source_id.as_deref(),
-                )
-                .await?;
-            let actions = require!(resp.actions).clone();
-            let total = *require!(resp.total);
-            Ok(HistoryPage { actions, total })
-        })
-    };
-    HistoryPaginator::from_fetcher(fetch, page_size)
+    /// Build a [`HistoryPaginator`] over `GET /flow/history`.
+    ///
+    /// A response without `actions` or `total` is reported as
+    /// [`NifiError::MissingField`](crate::NifiError::MissingField).
+    pub fn flow_history<'a>(
+        client: &'a Client,
+        filter: HistoryFilter,
+        page_size: u32,
+    ) -> HistoryPaginator<impl FnMut(u32, u32) -> BoxedFetchFuture<'a> + 'a> {
+        let fetch = move |offset: u32, count: u32| -> BoxedFetchFuture<'a> {
+            let filter = filter.clone();
+            Box::pin(async move {
+                let resp = client
+                    .flow()
+                    .query_history(
+                        &offset.to_string(),
+                        &count.to_string(),
+                        filter.sort_column.as_deref(),
+                        filter.sort_order.as_deref(),
+                        filter.start_date.as_deref(),
+                        filter.end_date.as_deref(),
+                        filter.user_identity.as_deref(),
+                        filter.source_id.as_deref(),
+                    )
+                    .await?;
+                let actions = require!(resp.actions).clone();
+                let total = *require!(resp.total);
+                Ok(HistoryPage { actions, total })
+            })
+        };
+        HistoryPaginator::from_fetcher(fetch, page_size)
+    }
 }
 
 #[cfg(test)]

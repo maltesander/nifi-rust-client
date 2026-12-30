@@ -134,6 +134,7 @@ pub mod compat;
 pub mod config;
 /// Error type returned by all client operations.
 pub mod error;
+mod mode;
 /// Pagination helpers for NiFi REST endpoints that support offset/count paging.
 pub mod pagination;
 mod require;
