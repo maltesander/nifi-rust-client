@@ -4,6 +4,7 @@
 //! through [`dispatch_resource`]. Hand-written commands call into
 //! [`crate::porcelain`].
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use nifi_rust_client::wait::WaitConfig;
 use serde_json::Value;
 
 use crate::cli::{Cli, Commands, ConfigCommand, FlowCommand, GlobalArgs, OpsCommand};
-use crate::client_factory::{Credentials, ResolvedParams, Target};
+use crate::client_factory::{Credentials, ResolvedParams, Target, has_user_info};
 use crate::config::{Config, Context};
 use crate::dry_run::CliCtx;
 use crate::error::CliError;
@@ -55,7 +56,7 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn token_file(&self) -> PathBuf {
+    fn token_file(&self) -> Result<PathBuf, CliError> {
         token_cache::cache_path(&self.context_name)
     }
 
@@ -76,13 +77,23 @@ impl<'a> Session<'a> {
         ResolvedParams::resolve(self.target.clone(), flags, env, self.context.as_ref())
     }
 
+    async fn connect(&self) -> Result<DynamicClient, CliError> {
+        let params = self.params()?;
+        match self.token_file() {
+            Ok(file) => params.connect_with_cache(&file).await,
+            // Without a home directory there is no cache, but credentials from
+            // the environment still work.
+            Err(_) => params.connect().await,
+        }
+    }
+
     /// An authenticated client, or an offline one for `--dry-run`, which
     /// needs no credentials.
     async fn client(&self) -> Result<DynamicClient, CliError> {
         if self.globals.dry_run {
             self.target.offline_client()
         } else {
-            self.params()?.connect_with_cache(&self.token_file()).await
+            self.connect().await
         }
     }
 }
@@ -104,7 +115,14 @@ fn warn_about_visible_secrets(globals: &GlobalArgs) {
 
 fn render(result: &CliOutput, globals: &GlobalArgs) -> Result<(), CliError> {
     let format = globals.output.resolve();
-    Ok(output::render(result, format, &mut std::io::stdout())?)
+    let mut stdout = std::io::stdout();
+    if let CliOutput::Text(text) = result
+        && stdout.is_terminal()
+    {
+        let text = CliOutput::Text(output::printable(text).into_owned());
+        return Ok(output::render(&text, format, &mut stdout)?);
+    }
+    Ok(output::render(result, format, &mut stdout)?)
 }
 
 /// The `--wait` timeout, or `None` without `--wait`. Call this before
@@ -164,19 +182,21 @@ pub(crate) async fn run(cli: Cli) -> Result<(), CliError> {
     match command {
         Commands::Login => {
             let session = Session::new(&globals)?;
-            porcelain::login::login(&session.params()?, &session.token_file()).await
+            porcelain::login::login(&session.params()?, &session.token_file()?).await
         }
         Commands::Logout => {
+            if let Ok(session) = Session::new(&globals) {
+                let params = session.params().ok();
+                return porcelain::login::logout(&session.context_name, params.as_ref()).await;
+            }
+            // Deleting the file must also work without a usable context.
             let config = load_config(&globals)?;
             let name = resolve_context_name(config.as_ref(), globals.context.as_deref())?;
-            porcelain::login::logout(&name)
+            porcelain::login::logout(&name, None).await
         }
         Commands::Status => {
             let session = Session::new(&globals)?;
-            let client = session
-                .params()?
-                .connect_with_cache(&session.token_file())
-                .await?;
+            let client = session.connect().await?;
             render(&porcelain::status::status(&client).await?, &globals)
         }
         Commands::Config(cmd) => handle_config(cmd, &globals),
@@ -314,7 +334,7 @@ async fn run_flow(command: FlowCommand, globals: &GlobalArgs) -> Result<(), CliE
 }
 
 fn handle_config(cmd: ConfigCommand, globals: &GlobalArgs) -> Result<(), CliError> {
-    let path = config_path(globals);
+    let path = config_path(globals)?;
     match cmd {
         ConfigCommand::View => {
             let Some(cfg) = read_config(&path)? else {
@@ -328,7 +348,12 @@ fn handle_config(cmd: ConfigCommand, globals: &GlobalArgs) -> Result<(), CliErro
             );
             println!("Contexts ({}):", cfg.contexts.len());
             for ctx in &cfg.contexts {
-                println!("  {} {} ({})", active_marker(&cfg, ctx), ctx.name, ctx.url);
+                println!(
+                    "  {} {} ({})",
+                    active_marker(&cfg, ctx),
+                    ctx.name,
+                    visible_url(&ctx.url)
+                );
             }
             Ok(())
         }
@@ -353,6 +378,15 @@ fn handle_config(cmd: ConfigCommand, globals: &GlobalArgs) -> Result<(), CliErro
     }
 }
 
+/// Hide a URL that contains credentials.
+fn visible_url(url: &str) -> &str {
+    if has_user_info(url) {
+        "<URL with credentials>"
+    } else {
+        url
+    }
+}
+
 fn active_marker(cfg: &Config, ctx: &Context) -> &'static str {
     if cfg.current_context.as_deref() == Some(&ctx.name) {
         "*"
@@ -361,8 +395,14 @@ fn active_marker(cfg: &Config, ctx: &Context) -> &'static str {
     }
 }
 
-fn config_path(globals: &GlobalArgs) -> PathBuf {
-    globals.config.clone().unwrap_or_else(Config::default_path)
+fn config_path(globals: &GlobalArgs) -> Result<PathBuf, CliError> {
+    globals
+        .config
+        .clone()
+        .or_else(Config::default_path)
+        .ok_or_else(|| {
+            CliError::User("cannot find your home directory; set HOME or pass --config".to_string())
+        })
 }
 
 fn require_file(path: &Path) -> Result<(), CliError> {
@@ -387,11 +427,13 @@ fn read_config(path: &Path) -> Result<Option<Config>, CliError> {
 /// Read the config file. The default file is optional, but one named with
 /// `--config` or `NIFICTL_CONFIG` must exist.
 fn load_config(globals: &GlobalArgs) -> Result<Option<Config>, CliError> {
-    let path = config_path(globals);
-    if globals.config.is_some() {
-        require_file(&path)?;
+    if let Some(path) = &globals.config {
+        require_file(path)?;
     }
-    read_config(&path)
+    match config_path(globals) {
+        Ok(path) => read_config(&path),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The context name used for the token cache: `--context`, then the
@@ -426,6 +468,8 @@ pub(crate) fn validate_context_name(name: &str) -> Result<(), CliError> {
 
 /// Find the context named by `--context`, or else the active one.
 fn resolve_context(cfg: Option<Config>, globals: &GlobalArgs) -> Result<Option<Context>, CliError> {
+    let path = globals.config.clone().or_else(Config::default_path);
+    let path = path.unwrap_or_default();
     let Some(name) = globals.context.as_deref() else {
         return Ok(cfg.and_then(|c| {
             let name = c.current_context?;
@@ -437,7 +481,7 @@ fn resolve_context(cfg: Option<Config>, globals: &GlobalArgs) -> Result<Option<C
         .ok_or_else(|| {
             CliError::User(format!(
                 "context '{name}' not found in config file {}",
-                config_path(globals).display()
+                path.display()
             ))
         })
 }

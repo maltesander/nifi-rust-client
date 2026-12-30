@@ -6,8 +6,7 @@ use crate::error::CliError;
 use crate::porcelain::token_cache;
 
 fn read_config(path: &Path) -> Result<toml::Table, CliError> {
-    toml::from_str(&std::fs::read_to_string(path)?)
-        .map_err(|e| CliError::User(format!("invalid config: {e}")))
+    Ok(crate::config::parse_toml(&std::fs::read_to_string(path)?)?)
 }
 
 fn write_config(path: &Path, doc: &toml::Table) -> Result<(), CliError> {
@@ -61,7 +60,7 @@ pub fn delete_context(config_path: &Path, name: &str) -> Result<(), CliError> {
 
     // A name that is not a valid file name never had a token.
     if crate::dispatch::validate_context_name(name).is_ok() {
-        token_cache::remove(&token_cache::cache_path(name))?;
+        token_cache::remove(&token_cache::cache_path(name)?)?;
     }
     Ok(())
 }

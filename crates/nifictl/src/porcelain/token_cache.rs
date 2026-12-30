@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::CliError;
 use crate::jwt;
 
 /// Tokens that expire within this window count as expired, so that a token
@@ -32,14 +33,15 @@ fn normalize_url(url: &str) -> &str {
 ///
 /// The name must have passed [`crate::dispatch::validate_context_name`],
 /// because it becomes part of the path.
-pub(crate) fn cache_path(context_name: &str) -> PathBuf {
+pub(crate) fn cache_path(context_name: &str) -> Result<PathBuf, CliError> {
     debug_assert!(
         crate::dispatch::validate_context_name(context_name).is_ok(),
         "cache_path called with unvalidated context name: {context_name:?}"
     );
-    crate::config::nifictl_dir()
-        .join("tokens")
-        .join(context_name)
+    let dir = crate::config::nifictl_dir().ok_or_else(|| {
+        CliError::User("cannot find your home directory for the token cache; set HOME".to_string())
+    })?;
+    Ok(dir.join("tokens").join(context_name))
 }
 
 /// Return the cached token if it was issued to `username` by the server at
@@ -53,9 +55,19 @@ pub(crate) fn read(path: &Path, url: &str, username: &str) -> Option<String> {
 
 /// Write the cache file. On Unix only the owner can read it, from the moment
 /// it is created.
+///
+/// The token goes into a new file that then replaces `path`, so a symlink or a
+/// readable file that is already there is never written to.
 pub(crate) fn write(path: &Path, url: &str, username: &str, token: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        let mut dir = std::fs::DirBuilder::new();
+        dir.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            dir.mode(0o700);
+        }
+        dir.create(parent)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -64,27 +76,34 @@ pub(crate) fn write(path: &Path, url: &str, username: &str, token: &str) -> io::
         }
     }
 
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // `mode` above has no effect on a file that already existed.
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-
     let entry = Entry {
         url: normalize_url(url).to_string(),
         username: username.to_string(),
         token: token.to_string(),
     };
-    file.write_all(serde_json::to_string(&entry)?.as_bytes())
+    let content = serde_json::to_string(&entry)?;
+
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(format!(".{}.tmp", std::process::id()));
+    let temp = PathBuf::from(temp);
+    // Left over from a crashed process that had the same id.
+    let _ = std::fs::remove_file(&temp);
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let result = options
+        .open(&temp)
+        .and_then(|mut file| file.write_all(content.as_bytes()))
+        .and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 /// Delete the cache file. Returns `false` if there was none.
@@ -160,6 +179,22 @@ mod tests {
         assert_eq!(mode(&path), 0o600);
         let content = std::fs::read_to_string(&path).unwrap();
         assert!(content.ends_with("\"token\":\"t\"}"), "{content}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_replaced_and_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "untouched").unwrap();
+        let path = dir.path().join("ctx");
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+
+        write(&path, URL, "admin", "t").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+        assert!(!path.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]

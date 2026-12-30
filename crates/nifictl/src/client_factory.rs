@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 
 use nifi_rust_client::dynamic::{DynamicClient, VersionResolutionStrategy};
 use nifi_rust_client::{NifiClientBuilder, NifiError};
@@ -194,11 +195,18 @@ pub struct Target {
 
 impl Target {
     /// Flags beat the context. `--insecure` can only switch checks off.
+    ///
+    /// The context's `insecure` applies only to the context's own server, so that
+    /// `--url` cannot reach another one without certificate checks.
     pub fn resolve(
         url: Option<String>,
         insecure: bool,
         context: Option<&Context>,
     ) -> Result<Self, CliError> {
+        let context_insecure = context.is_some_and(|c| {
+            let same = |url: &String| url.trim_end_matches('/') == c.url.trim_end_matches('/');
+            c.insecure && url.as_ref().is_none_or(same)
+        });
         let url = url
             .or_else(|| context.map(|c| c.url.clone()))
             .ok_or_else(|| {
@@ -207,20 +215,36 @@ impl Target {
                         .to_string(),
                 )
             })?;
+        if has_user_info(&url) {
+            return Err(CliError::User(
+                "the NiFi URL must not contain a username or password; \
+                 use NIFI_USERNAME and NIFI_PASSWORD or a context"
+                    .to_string(),
+            ));
+        }
         Ok(Self {
             url,
-            insecure: insecure || context.is_some_and(|c| c.insecure),
+            insecure: insecure || context_insecure,
         })
     }
 
     fn builder(&self) -> Result<NifiClientBuilder, CliError> {
-        Ok(NifiClientBuilder::new(&self.url)?.danger_accept_invalid_certs(self.insecure))
+        Ok(NifiClientBuilder::new(&self.url)?
+            .connect_timeout(Duration::from_secs(30))
+            .danger_accept_invalid_certs(self.insecure))
     }
 
     /// A client for `--dry-run`. Handlers never send anything with it.
     pub fn offline_client(&self) -> Result<DynamicClient, CliError> {
         Ok(self.builder()?.build_dynamic()?)
     }
+}
+
+/// `true` for URLs such as `https://user:password@nifi:8443`.
+pub(crate) fn has_user_info(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or(rest);
+    authority.contains('@')
 }
 
 /// Everything needed to connect and authenticate.
@@ -323,6 +347,30 @@ impl ResolvedParams {
     }
 }
 
+impl ResolvedParams {
+    /// Ask the server to revoke the cached token. `false` if there is no
+    /// usable token for this server and user.
+    pub async fn revoke_cached_token(&self, cache_file: &Path) -> Result<bool, CliError> {
+        const TIMEOUT: Duration = Duration::from_secs(10);
+
+        let ResolvedAuth::Password { username, .. } = &self.auth else {
+            return Ok(false);
+        };
+        let Some(token) = token_cache::read(cache_file, &self.target.url, username) else {
+            return Ok(false);
+        };
+        let client = self.unauthenticated_client()?;
+        client.set_token(token).await;
+        match tokio::time::timeout(TIMEOUT, client.logout()).await {
+            Ok(Ok(())) => Ok(true),
+            // The server does not accept the token any more.
+            Ok(Err(NifiError::Unauthorized { .. })) => Ok(true),
+            Ok(Err(e)) => Err(e.into()),
+            Err(_) => Err(CliError::User("the server did not answer".to_string())),
+        }
+    }
+}
+
 /// Read a certificate file. The error names the config setting and the path.
 fn read_pem(setting: &str, path: &str) -> Result<Vec<u8>, CliError> {
     std::fs::read(path).map_err(|e| {
@@ -383,6 +431,19 @@ mod tests {
             username: username.into(),
             password: PasswordSource::Value(value.into()),
         }
+    }
+
+    #[test]
+    fn urls_with_credentials_are_refused() {
+        for url in [
+            "https://u:p@nifi",
+            "https://u@nifi:8443/x",
+            "http://u:p@nifi?q",
+        ] {
+            let error = Target::resolve(Some(url.into()), false, None).unwrap_err();
+            assert!(!error.to_string().contains("u:p"), "{error}");
+        }
+        assert!(!has_user_info("https://nifi:8443/a@b?c@d"));
     }
 
     #[test]
@@ -478,5 +539,13 @@ mod tests {
         assert_eq!(target.url, "https://from-ctx.example");
         assert!(target.insecure);
         assert!(Target::resolve(None, false, None).is_err());
+        assert!(target.insecure);
+        let insecure = |url: &str| {
+            Target::resolve(Some(url.into()), false, Some(&ctx))
+                .unwrap()
+                .insecure
+        };
+        assert!(insecure("https://from-ctx.example/"));
+        assert!(!insecure("https://prod.example"));
     }
 }

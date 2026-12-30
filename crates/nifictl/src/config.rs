@@ -80,7 +80,8 @@ impl fmt::Debug for AuthConfig {
 #[derive(Debug)]
 pub enum ConfigError {
     Io(std::io::Error),
-    Parse(toml::de::Error),
+    /// What is wrong, without the offending line. It may hold a secret.
+    Parse(String),
     UnknownContext(String),
     PlaintextSecret {
         name: String,
@@ -114,8 +115,7 @@ impl std::error::Error for ConfigError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             ConfigError::Io(e) => Some(e),
-            ConfigError::Parse(e) => Some(e),
-            ConfigError::UnknownContext(_) => None,
+            ConfigError::Parse(_) | ConfigError::UnknownContext(_) => None,
             ConfigError::PlaintextSecret { .. } => None,
         }
     }
@@ -124,12 +124,6 @@ impl std::error::Error for ConfigError {
 impl From<std::io::Error> for ConfigError {
     fn from(e: std::io::Error) -> Self {
         ConfigError::Io(e)
-    }
-}
-
-impl From<toml::de::Error> for ConfigError {
-    fn from(e: toml::de::Error) -> Self {
-        ConfigError::Parse(e)
     }
 }
 
@@ -143,7 +137,7 @@ impl Config {
     /// On Unix, also warn about secrets that other local users can read.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let raw = std::fs::read_to_string(path)?;
-        let config: Config = toml::from_str(&raw)?;
+        let config: Config = parse_toml(&raw)?;
         config.validate()?;
         #[cfg(unix)]
         for warning in permission_warnings(path, &config) {
@@ -218,16 +212,34 @@ impl Config {
         Ok(())
     }
 
-    /// Return the default config file path: `$HOME/.nifictl/config.toml`.
-    pub fn default_path() -> PathBuf {
-        nifictl_dir().join("config.toml")
+    /// The default config file, `~/.nifictl/config.toml`. `None` without a
+    /// home directory.
+    pub fn default_path() -> Option<PathBuf> {
+        Some(nifictl_dir()?.join("config.toml"))
     }
 }
 
-/// The directory for the config file and the token cache: `$HOME/.nifictl`.
-pub(crate) fn nifictl_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".nifictl")
+/// Parse TOML. The error names the line but does not quote it, because a config
+/// line can hold a password.
+pub(crate) fn parse_toml<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, ConfigError> {
+    toml::from_str(raw).map_err(|e| {
+        let line = e
+            .span()
+            .and_then(|span| raw.get(..span.start))
+            .map(|before| format!("line {}: ", before.matches('\n').count() + 1))
+            .unwrap_or_default();
+        ConfigError::Parse(format!("{line}{}", e.message()))
+    })
+}
+
+/// The directory for the config file and the token cache, `~/.nifictl`.
+///
+/// `None` without a home directory. There is no fallback to the current
+/// directory, because a config planted there could send secrets to any server.
+pub(crate) fn nifictl_dir() -> Option<PathBuf> {
+    std::env::home_dir()
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".nifictl"))
 }
 
 /// `true` if the group or other users have any access to the file.

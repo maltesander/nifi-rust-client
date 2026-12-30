@@ -57,6 +57,9 @@ nifictl processors get-processor <id> | jq '.component.name'
 
 Config file: `~/.nifictl/config.toml` (override with `--config` or `NIFICTL_CONFIG`).
 
+The URL is the scheme, host and port, for example `https://nifi:8443`. URLs with a username or
+password are refused. Redirects are not followed, so your password cannot end up on another server.
+
 ### Auth types
 
 **Password:**
@@ -92,7 +95,7 @@ accepts them and prints a warning.
 
 | Field | Meaning |
 |-------|---------|
-| `insecure` | Skip TLS verification (development only) |
+| `insecure` | Skip TLS verification (development only). Does not apply if `--url` or `NIFI_URL` names another server. |
 | `ca_cert_path` | Extra CA certificate in PEM format |
 | `proxied_entities_chain` | Value for the `X-ProxiedEntitiesChain` header |
 | `version_strategy` | What to do with an unsupported NiFi version: `strict` (default), `closest` or `latest` |
@@ -203,7 +206,7 @@ nifictl processors update-run-status proc-1 \
 | Command | Description |
 |---------|-------------|
 | `nifictl login` | Log in and cache the token |
-| `nifictl logout` | Delete the cached token. NiFi still accepts it until it expires. |
+| `nifictl logout` | Revoke the cached token on the server and delete it. If the server cannot be reached, a warning tells you that the token stays valid until it expires. |
 | `nifictl status` | Show the name, version and build of the NiFi server |
 
 ### Process group commands (`ops`)

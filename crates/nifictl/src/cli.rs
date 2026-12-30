@@ -103,7 +103,7 @@ pub(crate) struct GlobalArgs {
 pub(crate) enum Commands {
     /// Authenticate and cache token
     Login,
-    /// Clear cached token
+    /// Revoke and delete the cached token
     Logout,
     /// Show NiFi cluster status
     Status,

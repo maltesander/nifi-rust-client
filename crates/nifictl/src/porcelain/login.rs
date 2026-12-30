@@ -56,10 +56,30 @@ fn nothing_cached_message(auth: &ResolvedAuth, url: &str) -> String {
     )
 }
 
-/// Delete the cached token of a context.
-pub fn logout(context_name: &str) -> Result<(), CliError> {
-    if token_cache::remove(&token_cache::cache_path(context_name))? {
-        eprintln!("Logged out (token cleared for context '{context_name}')");
+/// Revoke the cached token of a context on the server and delete it.
+///
+/// `params` is `None` if the server is not known. The file is deleted even if
+/// the token cannot be revoked.
+pub async fn logout(context_name: &str, params: Option<&ResolvedParams>) -> Result<(), CliError> {
+    let cache_file = token_cache::cache_path(context_name)?;
+    let revoked = match params {
+        Some(params) => params.revoke_cached_token(&cache_file).await,
+        None => Ok(false),
+    };
+    if let Err(e) = &revoked {
+        let e = e.to_string();
+        eprintln!(
+            "warning: the server did not revoke the token, so it stays valid until it expires: {}",
+            crate::output::printable(&e)
+        );
+    }
+    if token_cache::remove(&cache_file)? {
+        let what = if matches!(revoked, Ok(true)) {
+            "revoked and deleted"
+        } else {
+            "deleted"
+        };
+        eprintln!("Logged out (token {what} for context '{context_name}')");
     } else {
         eprintln!("No cached token for context '{context_name}'");
     }

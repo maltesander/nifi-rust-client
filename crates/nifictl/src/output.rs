@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::{self, IsTerminal, Write};
 
 use serde::Serialize;
@@ -55,6 +56,19 @@ impl CliOutput {
         serde_json::to_value(entity)
             .map(Self::Single)
             .map_err(|e| CliError::User(format!("serialization error: {e}")))
+    }
+}
+
+/// Replace control characters, except line breaks and tabs.
+///
+/// Text from the server may contain escape sequences that would control the
+/// user's terminal.
+pub fn printable(text: &str) -> Cow<'_, str> {
+    let unsafe_char = |c: char| c.is_control() && c != '\n' && c != '\t';
+    if text.contains(unsafe_char) {
+        Cow::Owned(text.replace(unsafe_char, "\u{fffd}"))
+    } else {
+        Cow::Borrowed(text)
     }
 }
 

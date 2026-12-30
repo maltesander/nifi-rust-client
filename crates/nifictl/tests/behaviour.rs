@@ -516,6 +516,128 @@ async fn delete_context_removes_its_cached_token() {
 }
 
 #[tokio::test]
+async fn logout_revokes_the_token() {
+    let home = tempfile::tempdir().unwrap();
+    let server = nifi().await;
+    let token = jwt("admin");
+    mount_login(&server, &token).await;
+    Mock::given(method("DELETE"))
+        .and(path("/nifi-api/access/logout"))
+        .and(header("authorization", format!("Bearer {token}").as_str()))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let config = password_config(home.path(), &server.uri(), "");
+    login(home.path(), &config);
+
+    let output = nifictl_in(home.path())
+        .arg("--config")
+        .arg(&config)
+        .arg("logout")
+        .output()
+        .unwrap();
+
+    assert_ok(&output);
+    assert!(stderr(&output).contains("revoked"), "{}", stderr(&output));
+    assert!(!home.path().join(".nifictl/tokens/ctx").exists());
+}
+
+#[tokio::test]
+async fn logout_deletes_the_token_even_if_the_server_fails() {
+    let home = tempfile::tempdir().unwrap();
+    let server = nifi().await;
+    mount_login(&server, &jwt("admin")).await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let config = password_config(home.path(), &server.uri(), "");
+    login(home.path(), &config);
+
+    let output = nifictl_in(home.path())
+        .arg("--config")
+        .arg(&config)
+        .arg("logout")
+        .output()
+        .unwrap();
+
+    assert_ok(&output);
+    let err = stderr(&output);
+    assert!(err.contains("warning: the server did not revoke"), "{err}");
+    assert!(!home.path().join(".nifictl/tokens/ctx").exists());
+}
+
+// ── Hostile input ──────────────────────────────────────────────────────────
+
+/// An empty `HOME` stands for a missing one. Without `HOME`, the real home
+/// directory of the developer would be used.
+#[tokio::test]
+async fn a_config_in_the_current_directory_is_never_used() {
+    let cwd = tempfile::tempdir().unwrap();
+    let server = nifi().await;
+    std::fs::create_dir(cwd.path().join(".nifictl")).unwrap();
+    let config = password_config(cwd.path(), &server.uri(), "");
+    std::fs::copy(config, cwd.path().join(".nifictl/config.toml")).unwrap();
+
+    let output = nifictl_in(Path::new(""))
+        .current_dir(cwd.path())
+        .env("NIFI_PASSWORD", "secret")
+        .arg("status")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn environment_credentials_work_without_a_home_directory() {
+    let server = nifi().await;
+    let output = nifictl_in(Path::new(""))
+        .env("NIFI_TOKEN", jwt("x"))
+        .args(["--url", &server.uri(), "status"])
+        .output()
+        .unwrap();
+    assert_ok(&output);
+}
+
+#[tokio::test]
+async fn escape_sequences_in_errors_are_not_printed() {
+    let server = nifi().await;
+    Mock::given(path("/nifi-api/processors/x"))
+        .respond_with(ResponseTemplate::new(404).set_body_string("\u{1b}]0;title\u{7}gone"))
+        .mount(&server)
+        .await;
+    let output = nifictl()
+        .env("NIFI_TOKEN", jwt("x"))
+        .env("RUST_LOG", "off")
+        .args(["--url", &server.uri(), "processors", "get-processor", "x"])
+        .output()
+        .unwrap();
+    let err = stderr(&output);
+    assert!(err.contains("gone") && !err.contains('\u{1b}'), "{err:?}");
+}
+
+#[test]
+fn config_parse_errors_do_not_quote_the_line() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.toml");
+    std::fs::write(&config, "[[contexts]]\npassword = \"hunter2\n").unwrap();
+    for args in [&["status"][..], &["config", "use-context", "x"]] {
+        let output = nifictl()
+            .arg("--config")
+            .arg(&config)
+            .args(args)
+            .output()
+            .unwrap();
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(2), "{err}");
+        assert!(err.contains("line 2") && !err.contains("hunter2"), "{err}");
+    }
+}
+
+#[tokio::test]
 async fn wrong_password_gets_a_hint() {
     let server = nifi().await;
     Mock::given(path("/nifi-api/access/token"))

@@ -4,6 +4,8 @@ use comfy_table::presets::{ASCII_BORDERS_ONLY_CONDENSED, UTF8_FULL_CONDENSED};
 use comfy_table::{Table, TableStyle};
 use serde_json::Value;
 
+use crate::output::printable;
+
 /// Pick the table style.
 ///
 /// Tables never use color, so [NO_COLOR] needs no special handling for that.
@@ -22,7 +24,7 @@ fn preset() -> TableStyle {
 /// Format a JSON value for a table cell.
 fn format_value(v: &Value) -> String {
     match v {
-        Value::String(s) => s.clone(),
+        Value::String(s) => printable(s).into_owned(),
         Value::Null => "-".to_string(),
         other => other.to_string(),
     }
@@ -39,7 +41,7 @@ pub fn render(val: &Value, writer: &mut dyn Write) -> io::Result<()> {
     table.load_style(preset());
     table.set_header(["Field", "Value"]);
     for (key, value) in map {
-        table.add_row([key.as_str(), &format_value(value)]);
+        table.add_row([printable(key).as_ref(), &format_value(value)]);
     }
     writeln!(writer, "{table}")
 }
@@ -58,6 +60,7 @@ mod tests {
     #[test]
     fn object_becomes_key_value_table() {
         let s = rendered(&json!({"id": "abc", "count": 3, "gone": null}));
+        assert!(!rendered(&json!({ "a\u{1b}": "\u{1b}[2J" })).contains('\u{1b}'));
         for expected in ["Field", "Value", "id", "abc", "count", "3", "gone", "-"] {
             assert!(s.contains(expected), "expected '{expected}' in: {s}");
         }

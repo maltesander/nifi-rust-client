@@ -21,7 +21,7 @@ pub fn expiry_remaining(token: &str, now: SystemTime) -> Option<Duration> {
     if exp < 0 {
         return None;
     }
-    let exp_time = UNIX_EPOCH + Duration::from_secs(exp as u64);
+    let exp_time = UNIX_EPOCH.checked_add(Duration::from_secs(exp as u64))?;
     exp_time.duration_since(now).ok()
 }
 
